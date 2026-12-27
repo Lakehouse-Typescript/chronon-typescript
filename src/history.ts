@@ -1,0 +1,367 @@
+import { aggregate, RangeIndex, validateInput } from './aggregation.js';
+import { check } from './errors.js';
+import { inPartition, type GroupPlan, type SourcePlan } from './plan.js';
+import type { Features, Row } from './types.js';
+import {
+  DAY,
+  compare,
+  floorTime,
+  keyFor,
+  project,
+  required,
+  timeAt,
+  windowStart,
+} from './values.js';
+
+interface Entry {
+  row: Row;
+  key: string | null;
+  time: bigint;
+  available: bigint;
+  sequence: bigint;
+  order: number;
+  source: number;
+}
+
+interface Revision extends Entry {
+  version: bigint;
+  baseline: boolean;
+  removed: boolean;
+  before: boolean;
+}
+
+function chronological(a: Entry, b: Entry): number {
+  return (
+    compare(a.time, b.time) ||
+    compare(a.sequence, b.sequence) ||
+    a.source - b.source ||
+    a.order - b.order
+  );
+}
+
+function revisionOrder(a: Revision, b: Revision): number {
+  return (
+    compare(a.version, b.version) ||
+    Number(b.baseline) - Number(a.baseline) ||
+    compare(a.sequence, b.sequence) ||
+    Number(b.before) - Number(a.before) ||
+    a.order - b.order
+  );
+}
+
+/** Index of the first item satisfying a monotone predicate. */
+function bound<T>(list: readonly T[], after: (entry: T) => boolean): number {
+  let lo = 0,
+    hi = list.length;
+  while (lo < hi) {
+    const mid = lo + Math.floor((hi - lo) / 2);
+    if (after(list[mid]!)) hi = mid;
+    else lo = mid + 1;
+  }
+  return lo;
+}
+
+function addTo<K, V>(map: Map<K, V[]>, key: K, value: V): void {
+  const list = map.get(key);
+  if (list) list.push(value);
+  else map.set(key, [value]);
+}
+
+class Timeline {
+  readonly entries: Entry[] = [];
+  readonly index = new RangeIndex();
+  private sorted = true;
+  delayed = false;
+
+  add(event: Entry): void {
+    const tail = this.entries.at(-1);
+    if (tail && chronological(tail, event) > 0) this.sorted = false;
+    if (event.available > event.time) this.delayed = true;
+    this.entries.push(event);
+  }
+
+  ordered(): Entry[] {
+    if (!this.sorted) {
+      this.entries.sort(chronological);
+      this.index.clear();
+      this.sorted = true;
+    }
+    return this.entries;
+  }
+}
+
+class Partitions {
+  private readonly values: bigint[] = [];
+  private readonly seen = new Set<bigint>();
+  private sorted = true;
+
+  add(at: bigint): void {
+    if (this.seen.has(at)) return;
+    this.seen.add(at);
+    this.values.push(at);
+    this.sorted = false;
+  }
+
+  asOf(at: bigint): bigint | undefined {
+    if (!this.sorted) {
+      this.values.sort(compare);
+      this.sorted = true;
+    }
+    return this.values[bound(this.values, (t) => t > at) - 1];
+  }
+}
+
+function sequence(row: Row, column?: string): bigint {
+  if (!column) return 0n;
+  const seq = required(row, column);
+  check(
+    typeof seq === 'bigint' || (typeof seq === 'number' && Number.isSafeInteger(seq)),
+    'INVALID_ROW',
+    `Expected an integer for ${column}`,
+  );
+  return BigInt(seq);
+}
+
+type Apply = () => void;
+const skip = () => {};
+
+export class History {
+  readonly plan: SourcePlan;
+  readonly group: GroupPlan;
+  private readonly source: number;
+  private readonly events = new Map<string, Timeline>();
+  private readonly cumulative = new Map<bigint, Map<string, Timeline>>();
+  private readonly partitions = new Partitions();
+  private readonly identities = new Map<string, Set<string>>();
+  private readonly revisions = new Map<string, Revision[]>();
+  private readonly unsorted = new Set<string>();
+  readonly keys = new Map<string, Row>();
+  latest?: bigint;
+
+  constructor(group: GroupPlan, source: number) {
+    this.plan = group.sources[source]!;
+    this.group = group;
+    this.source = source;
+  }
+
+  /** Validate first. Commit closures only mutate indexes after every table succeeds. */
+  prepare(table: string, raw: Row, order: number): Apply {
+    const { spec, transform } = this.plan;
+    const query = spec.query;
+    if (!inPartition(query, raw)) return skip;
+    const entity = spec.kind === 'entities';
+    const baseline = entity && table === spec.snapshotTable;
+    const partition = baseline
+      ? timeAt(raw, spec.snapshotTimeColumn ?? 'ds')
+      : !entity && spec.kind !== 'join' && spec.cumulative
+        ? timeAt(raw, query?.partitionColumn ?? 'ds')
+        : undefined;
+    const before =
+      entity && !baseline && spec.reversalColumn ? required(raw, spec.reversalColumn) : false;
+    check(typeof before === 'boolean', 'INVALID_ROW', 'Expected a boolean reversal flag');
+    const row = before ? null : transform(raw);
+    if (!row && !entity)
+      return partition === undefined ? skip : () => this.partitions.add(partition);
+    const key = row ? keyFor(row, this.group.spec.keys) : null;
+    const version = entity
+      ? (partition ?? timeAt(raw, spec.mutationTimeColumn ?? 'mutation_ts'))
+      : undefined;
+    // A full baseline represents state at the close of the preceding interval.
+    const time =
+      entity && (!query?.timeColumn || before)
+        ? baseline && !this.group.spec.fields
+          ? version! - 1n
+          : version!
+        : this.plan.time(raw);
+    const available = query?.availableAtColumn
+      ? timeAt(raw, query.availableAtColumn)
+      : (version ?? time);
+    const seq = sequence(raw, query?.sequenceColumn);
+    if (row && key !== null) {
+      for (const name of this.group.spec.fields ?? []) required(row, name);
+      for (const agg of this.group.spec.aggregations ?? []) validateInput(agg, row);
+    }
+    const entry: Entry = {
+      row: row ?? {},
+      key,
+      time,
+      available,
+      sequence: seq,
+      order,
+      source: this.source,
+    };
+    const id = entity ? keyFor(raw, spec.primaryKey) : null;
+    check(!entity || id !== null, 'INVALID_ROW', 'Entity primary keys must be non-null');
+    return () => {
+      if (partition !== undefined) this.partitions.add(partition);
+      const updated = version ?? time;
+      if (this.latest === undefined || updated > this.latest) this.latest = updated;
+      if (key !== null && !this.keys.has(key))
+        this.keys.set(key, project(entry.row, this.group.spec.keys));
+      if (entity) {
+        const revision: Revision = {
+          ...entry,
+          version: version!,
+          baseline,
+          removed: !row || key === null,
+          before,
+        };
+        const tail = this.revisions.get(id!)?.at(-1);
+        if (tail && revisionOrder(tail, revision) > 0) this.unsorted.add(id!);
+        addTo(this.revisions, id!, revision);
+        if (key !== null) {
+          const members = this.identities.get(key) ?? new Set();
+          members.add(id!);
+          this.identities.set(key, members);
+        }
+      } else if (key !== null) {
+        let events = this.events;
+        if (partition !== undefined) {
+          events = this.cumulative.get(partition) ?? new Map();
+          this.cumulative.set(partition, events);
+        }
+        const timeline = events.get(key) ?? new Timeline();
+        timeline.add(entry);
+        events.set(key, timeline);
+      }
+    };
+  }
+
+  timeline(key: string, at: bigint): Timeline | undefined {
+    const spec = this.plan.spec;
+    if (spec.kind !== 'entities') {
+      if (spec.kind === 'join' || !spec.cumulative) return this.events.get(key);
+      const partition = this.partitions.asOf(at);
+      return partition === undefined ? undefined : this.cumulative.get(partition)?.get(key);
+    }
+    const baseline = this.partitions.asOf(at);
+    const result = new Timeline();
+    for (const id of this.identities.get(key) ?? []) {
+      const revisions = this.revisions.get(id)!;
+      if (this.unsorted.delete(id)) revisions.sort(revisionOrder);
+      for (let i = bound(revisions, (r) => r.version > at) - 1; i >= 0; --i) {
+        const r = revisions[i]!;
+        if (baseline !== undefined && r.version < baseline) break;
+        if (r.available > at) continue;
+        if (!r.removed && r.key === key) result.add(r);
+        break;
+      }
+    }
+    return result;
+  }
+}
+
+function latest(timeline: Timeline, at: bigint): Entry | undefined {
+  const list = timeline.ordered();
+  for (let i = bound(list, (e) => e.time > at) - 1; i >= 0; --i) {
+    const event = list[i]!;
+    if (event.available <= at) return event;
+  }
+  return undefined;
+}
+
+function* range(timeline: Timeline, start: bigint | undefined, at: bigint): Generator<Entry> {
+  const list = timeline.ordered();
+  const lo = start === undefined ? 0 : bound(list, (e) => e.time >= start);
+  for (let i = lo; i < list.length; i++) {
+    const event = list[i]!;
+    if (event.time >= at) break;
+    if (event.available <= at) yield event;
+  }
+}
+
+function* rows(timelines: Timeline[], start: bigint | undefined, at: bigint): Generator<Row> {
+  if (timelines.length === 1) {
+    for (const event of range(timelines[0]!, start, at)) yield event.row;
+    return;
+  }
+  const streams = timelines.map((t) => range(t, start, at));
+  const heads = streams.map((s) => s.next());
+  while (true) {
+    let best = -1;
+    for (let i = 0; i < heads.length; i++) {
+      const head = heads[i]!;
+      if (!head.done && (best < 0 || chronological(head.value, heads[best]!.value) < 0)) best = i;
+    }
+    if (best < 0) return;
+    yield heads[best]!.value.row;
+    heads[best] = streams[best]!.next();
+  }
+}
+
+export function evaluate(group: GroupPlan, histories: History[], keys: Row, time: bigint): Features;
+export function evaluate(
+  group: GroupPlan,
+  histories: History[],
+  keys: Row,
+  time: bigint,
+  requireVisible: true,
+): Features | undefined;
+export function evaluate(
+  group: GroupPlan,
+  histories: History[],
+  keys: Row,
+  time: bigint,
+  requireVisible = false,
+): Features | undefined {
+  const key = keyFor(keys, group.spec.keys);
+  const at = group.accuracy === 'snapshot' ? floorTime(time, DAY) : time;
+  const timelines = key === null ? [] : histories.flatMap((h) => h.timeline(key, at) ?? []);
+  if (group.spec.fields) {
+    let best: Entry | undefined;
+    for (const series of timelines) {
+      const event = latest(series, at);
+      if (event && (!best || chronological(event, best) > 0)) best = event;
+    }
+    if (requireVisible && !best) return undefined;
+    const values = best
+      ? project(best.row, group.spec.fields)
+      : Object.fromEntries(group.spec.fields.map((name) => [name, null]));
+    return group.projection.apply(values);
+  }
+  if (requireVisible) {
+    const widest = group.outputs.some((o) => o.width === undefined)
+      ? undefined
+      : group.outputs.reduce((size, o) => (o.width! > size ? o.width! : size), 0n);
+    const start =
+      widest === undefined
+        ? undefined
+        : windowStart(at, widest, group.spec.windowMode === 'sliding');
+    if (!timelines.some((t) => !range(t, start, at).next().done)) return undefined;
+  }
+  const features: Features = {};
+  for (const output of group.outputs) {
+    const start =
+      output.width === undefined
+        ? undefined
+        : windowStart(at, output.width, group.spec.windowMode === 'sliding');
+    if (!output.agg.inputColumn && !output.bucket && timelines.every((t) => !t.delayed)) {
+      let count = 0;
+      for (const series of timelines) {
+        const list = series.ordered();
+        count +=
+          bound(list, (e) => e.time >= at) -
+          (start === undefined ? 0 : bound(list, (e) => e.time >= start));
+      }
+      features[output.name] = count || null;
+      continue;
+    }
+    const single = timelines.length === 1 ? timelines[0] : undefined;
+    if (single && !single.delayed) {
+      const list = single.ordered();
+      const lo = start === undefined ? 0 : bound(list, (e) => e.time >= start);
+      const result = single.index.aggregate(
+        output,
+        list,
+        lo,
+        bound(list, (e) => e.time >= at),
+      );
+      if (result !== undefined) {
+        features[output.name] = result;
+        continue;
+      }
+    }
+    features[output.name] = aggregate(output, rows(timelines, start, at));
+  }
+  return group.projection.apply(features);
+}

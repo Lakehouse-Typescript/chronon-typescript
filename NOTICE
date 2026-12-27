@@ -1,0 +1,5 @@
+chronon-typescript
+
+This TypeScript implementation follows the feature model and aggregation
+semantics of Chronon (https://github.com/airbnb/chronon), developed by
+Airbnb and the Chronon contributors under the Apache License, Version 2.0.

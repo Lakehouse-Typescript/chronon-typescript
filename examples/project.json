@@ -1,0 +1,43 @@
+{
+  "groupBys": [
+    {
+      "name": "purchases",
+      "keys": ["customer"],
+      "sources": [
+        {
+          "table": "orders",
+          "topic": "orders",
+          "eventId": ["order"],
+          "query": { "wheres": ["status = 'paid'"], "availableAtColumn": "seen" }
+        }
+      ],
+      "windowMode": "sliding",
+      "aggregations": [
+        { "operation": "sum", "inputColumn": "amount", "windows": ["7d"] },
+        { "operation": "count", "windows": ["7d"] }
+      ]
+    },
+    {
+      "name": "profile",
+      "keys": ["id"],
+      "sources": [{ "table": "profiles", "query": { "sequenceColumn": "seq" } }],
+      "accuracy": "temporal",
+      "fields": ["band"]
+    }
+  ],
+  "joins": [
+    {
+      "name": "churn",
+      "left": { "table": "labels" },
+      "joinParts": [
+        { "groupBy": "purchases" },
+        { "groupBy": "profile", "keyMapping": { "customer": "id" } }
+      ],
+      "derivations": [
+        { "name": "spent", "expression": "coalesce(purchases_amount_sum_7d, 0)" },
+        { "name": "orders", "expression": "coalesce(purchases_count_7d, 0)" },
+        { "name": "band", "expression": "profile_band" }
+      ]
+    }
+  ]
+}

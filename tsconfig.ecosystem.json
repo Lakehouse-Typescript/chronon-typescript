@@ -1,0 +1,4 @@
+{
+  "extends": "./tsconfig.types.json",
+  "include": ["src/**/*.ts", "test/ecosystem/consumer.ts"]
+}

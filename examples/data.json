@@ -1,0 +1,46 @@
+{
+  "orders": [
+    {
+      "order": 2,
+      "customer": "ada",
+      "amount": 15,
+      "status": "paid",
+      "ts": "2026-06-03",
+      "seen": "2026-06-05"
+    },
+    {
+      "order": 1,
+      "customer": "ada",
+      "amount": 30,
+      "status": "paid",
+      "ts": "2026-06-01",
+      "seen": "2026-06-01"
+    },
+    {
+      "order": 3,
+      "customer": "ada",
+      "amount": 60,
+      "status": "refunded",
+      "ts": "2026-06-02",
+      "seen": "2026-06-02"
+    },
+    {
+      "order": 4,
+      "customer": "sam",
+      "amount": 8,
+      "status": "paid",
+      "ts": "2026-06-04",
+      "seen": "2026-06-04"
+    }
+  ],
+  "profiles": [
+    { "id": "ada", "seq": 1, "band": "low", "ts": "2026-06-01" },
+    { "id": "ada", "seq": 2, "band": "high", "ts": "2026-06-05" },
+    { "id": "ada", "seq": 3, "band": null, "ts": "2026-06-05" }
+  ],
+  "labels": [
+    { "customer": "ada", "ts": "2026-06-04", "churned": false },
+    { "customer": "ada", "ts": "2026-06-05", "churned": false },
+    { "customer": "sam", "ts": "2026-06-04", "churned": true }
+  ]
+}
