@@ -2,6 +2,14 @@
   "name": "chronon-typescript",
   "version": "0.1.0",
   "description": "Define features once for point-in-time training data and real-time serving in TypeScript.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Lakehouse-Typescript/chronon-typescript.git"
+  },
+  "homepage": "https://github.com/Lakehouse-Typescript/chronon-typescript",
+  "bugs": {
+    "url": "https://github.com/Lakehouse-Typescript/chronon-typescript/issues"
+  },
   "type": "module",
   "license": "Apache-2.0",
   "keywords": [
