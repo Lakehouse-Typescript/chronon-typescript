@@ -2,9 +2,11 @@
 
 Define features once and compute them at the time of each training observation or live request. This independent TypeScript implementation follows [Chronon’s feature model](https://chronon.ai/Concepts.html). A GroupBy aggregates events by key and a Join combines the results for a model.
 
+Node.js 22.15+ · [Quick start](#quick-start) · [Features](https://github.com/Lakehouse-Typescript/chronon-typescript/blob/main/FEATURES.md) · [Guide](https://github.com/Lakehouse-Typescript/chronon-typescript/blob/main/GUIDE.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE) · [Notice](NOTICE)
+
 ## Quick start
 
-Use Node.js 22.15+ in the checkout. The [churn example](examples/churn.mjs) compares historical features with live lookups at the same timestamps.
+In this checkout, the [churn example](examples/churn.mjs) compares historical features with live lookups at the same timestamps.
 
 ```sh
 npm ci
@@ -48,5 +50,3 @@ console.log(store.fetchJoin('churn', { customer: 'ada' }, 2001)); // { spent: 45
 Aggregate windows close just before the observation timestamp. At 2,000 ms, training and serving both return 30. At 2,001 ms, the second payment brings the total to 45.
 
 [CLI guide](GUIDE.md) · [Time semantics](docs/semantics.md) · [Online serving](docs/operations.md) · [Integrations](docs/integrations.md)
-
-[Features](FEATURES.md) · [Apache 2.0](LICENSE) · [NOTICE](NOTICE)

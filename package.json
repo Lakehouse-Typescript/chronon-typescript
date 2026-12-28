@@ -6,7 +6,7 @@
     "type": "git",
     "url": "git+https://github.com/Lakehouse-Typescript/chronon-typescript.git"
   },
-  "homepage": "https://github.com/Lakehouse-Typescript/chronon-typescript",
+  "homepage": "https://github.com/Lakehouse-Typescript/chronon-typescript#readme",
   "bugs": {
     "url": "https://github.com/Lakehouse-Typescript/chronon-typescript/issues"
   },
@@ -29,6 +29,7 @@
     "examples",
     "README.md",
     "FEATURES.md",
+    "GUIDE.md",
     "LICENSE",
     "NOTICE"
   ],
