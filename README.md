@@ -1,34 +1,17 @@
-# Chronon TypeScript — Historical and real-time features
+# Chronon TypeScript — Feature store for training and real-time serving
 
-Define a feature once, then compute it for historical observations and live requests. A GroupBy collects features for a key. A Join combines GroupBys into the inputs for a model.
-
-Node.js 22.15+ · [Quick start](#quick-start) · [Features](FEATURES.md) · [Examples](examples) · [Development](#development) · [License](#license)
+Define features once and compute them at the time of each training observation or live request. This independent TypeScript implementation follows [Chronon’s feature model](https://chronon.ai/Concepts.html). A GroupBy aggregates events by key and a Join combines the results for a model.
 
 ## Quick start
 
-From the checkout, run the churn example to compare historical and live results.
-Use Ada’s two observations to check which purchases are visible at each date.
+Use Node.js 22.15+ in the checkout. The [churn example](examples/churn.mjs) compares historical features with live lookups at the same timestamps.
 
 ```sh
 npm ci
 npm run demo
 ```
 
-Each of the three rows matches a live lookup at the same observation time.
-
-| Customer | Observation date | Spent | Orders | Risk band |
-| --- | --- | ---: | ---: | --- |
-| Ada | June 4 | 30 | 1 | `low` |
-| Ada | June 5 | 45 | 2 | `null` |
-| Sam | June 4 | 0 | 0 | `null` |
-
-Ada’s second purchase becomes visible on June 5. Two profile updates share that timestamp. The later sequence carries a null risk band, which the Join preserves.
-
-The [project](examples/project.json), [input rows](examples/data.json) and [runnable example](examples/churn.mjs) also show how to save a checkpoint and reproduce the training digest.
-
-## Define a feature
-
-Use the package from a built checkout or install the tarball produced by `npm pack`. This example uses milliseconds since the Unix epoch.
+The three observations show spending totals of 30, 45 and 0. This smaller example shows exactly when Ada’s second payment enters the total. Save it as `payments.mjs` and run `node payments.mjs` after the demo.
 
 ```js
 import { FeatureStore, defineProject } from 'chronon-typescript';
@@ -62,46 +45,8 @@ console.log(store.fetchJoin('churn', { customer: 'ada' }, 2000)); // { spent: 30
 console.log(store.fetchJoin('churn', { customer: 'ada' }, 2001)); // { spent: 45 }
 ```
 
-The second payment is at the observation timestamp. Aggregate windows close just before that instant. For a published feature vector, use `fields` to retrieve the latest complete row at or before the timestamp.
+Aggregate windows close just before the observation timestamp. At 2,000 ms, training and serving both return 30. At 2,001 ms, the second payment brings the total to 45.
 
-## Use the CLI
+[CLI guide](GUIDE.md) · [Time semantics](docs/semantics.md) · [Online serving](docs/operations.md) · [Integrations](docs/integrations.md)
 
-Run these commands after `npm run build` in the checkout. The installed aliases are `chronon`, `chronon-ts` and `chronon-typescript`.
-
-```sh
-node dist/cli.js analyze examples/project.json
-node dist/cli.js backfill examples/project.json churn --data examples/data.json --training-set
-node dist/cli.js fetch examples/project.json join churn '{"customer":"ada"}' --data examples/data.json --at 2026-06-05
-node dist/cli.js serve examples/project.json --data examples/data.json --port 9000
-```
-
-With the server running, request both customers in one batch.
-
-```sh
-curl -sS 'http://127.0.0.1:9000/v1/features/join/churn?at=2026-06-05' \
-  -H 'Content-Type: application/json' -d '[{"customer":"ada"},{"customer":"sam"}]'
-```
-
-## Choose a workflow
-
-| Task | Start here |
-| --- | --- |
-| Model events, database changes or existing vectors | [Sources and time](docs/semantics.md) |
-| Reuse a compiled Chronon definition | [Import named-field JSON](FEATURES.md#compiled-definitions) |
-| Restore a checkpoint or complete a date range | [Backfill operations](docs/operations.md#daily-backfills) |
-| Fetch a batch, serve an external feature or compare results | [Online serving](docs/operations.md#online-serving) |
-| Use Iceberg, Kafka, Flink, Redis, MLflow or XGBoost | [Integration guide](docs/integrations.md) |
-
-The engine keeps source histories and indexes in one Node.js process. Choose an input slice that fits memory. Use immutable table snapshots and checkpoints for replay, and stream the observation side in bounded batches for large training sets.
-
-## Guides
-
-[Time and data semantics](docs/semantics.md) · [Serving and recovery](docs/operations.md) · [Integrations](docs/integrations.md)
-
-## Development
-
-`npm run check` runs formatting checks, type checks, tests and an isolated tarball installation. `npm run test:ecosystem` uses the six built sibling packages. `npm run benchmark -- 20000 500` exercises repeated requests against one busy key. [Verification](FEATURES.md#verification) explains the upstream fixture check.
-
-## License
-
-This independent implementation follows [Chronon's feature model](https://chronon.ai/Concepts.html). See the [Apache License 2.0](LICENSE) and [NOTICE](NOTICE) for attribution.
+[Features](FEATURES.md) · [Apache 2.0](LICENSE) · [NOTICE](NOTICE)
