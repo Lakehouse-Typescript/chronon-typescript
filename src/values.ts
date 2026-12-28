@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { isProxy } from 'node:util/types';
 import { check, ChrononError } from './errors.js';
 import type { Row, Value, Timestamp, Window, Scalar } from './types.js';
 
@@ -69,6 +70,18 @@ export function validateRow(row: unknown): asserts row is Row {
   validateValue(row, 0);
 }
 
+/** Flat scalar rows need only a shallow copy. Preserve shared references within nested rows. */
+export function snapshotRow(input: unknown): Row {
+  validateRow(input);
+  if (isProxy(input) || Object.getOwnPropertySymbols(input).length) return structuredClone(input);
+  const row = { ...input };
+  for (const value of Object.values(row)) {
+    if (value !== null && !['number', 'boolean', 'string', 'bigint'].includes(typeof value))
+      return structuredClone(row);
+  }
+  return row;
+}
+
 function validateValue(value: unknown, depth: number): void {
   check(depth <= 64, 'INVALID_ROW', 'Row nesting exceeds 64 levels');
   if (
@@ -130,6 +143,7 @@ export function compare(a: Scalar, b: Scalar): number {
 
 export function keyFor(row: Row, columns: readonly string[]): string | null {
   const parts: Scalar[] = [];
+  let hasBigint = false;
   for (const name of columns) {
     const value = required(row, name);
     if (value === null) return null;
@@ -139,9 +153,10 @@ export function keyFor(row: Row, columns: readonly string[]): string | null {
       'INVALID_ROW',
       'Use bigint or string for large integer keys',
     );
+    if (typeof value === 'bigint') hasBigint = true;
     parts.push(value);
   }
-  return stringify(parts);
+  return hasBigint ? stringify(parts) : JSON.stringify(parts);
 }
 
 export function project(row: Row, names: readonly string[]): Record<string, Value> {
@@ -158,6 +173,9 @@ export function stringify(value: unknown, space?: number): string {
 
 export function parse(text: string): unknown {
   try {
+    // An escaped key can also spell "$bigint". Only skip the reviver when both forms are absent.
+    if (typeof text === 'string' && !text.includes('$bigint') && !text.includes('\\u'))
+      return JSON.parse(text);
     return JSON.parse(text, (_name, item: unknown) => {
       if (isRecord(item) && Object.hasOwn(item, '$bigint')) {
         check(

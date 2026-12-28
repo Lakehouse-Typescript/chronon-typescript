@@ -7,6 +7,7 @@ import {
   micros,
   parse,
   required,
+  snapshotRow,
   stringify,
   validateRow,
 } from './values.js';
@@ -64,8 +65,7 @@ async function ingestBatches<T>(
   for await (const item of open()) {
     options.signal?.throwIfAborted();
     const row = options.map ? options.map(item) : item;
-    validateRow(row);
-    rows.push(structuredClone(row));
+    rows.push(snapshotRow(row));
     if (rows.length === size) flush();
     options.signal?.throwIfAborted();
   }
@@ -89,9 +89,11 @@ export interface KafkaRecord {
   readonly value: Uint8Array | null;
 }
 
+const kafkaText = new TextDecoder('utf-8', { fatal: true });
+
 export function decodeKafka(record: KafkaRecord): Row {
   check(record.value !== null, 'INVALID_ROW', 'Supply a decoder for Kafka tombstones');
-  const row = parse(new TextDecoder('utf-8', { fatal: true }).decode(record.value));
+  const row = parse(kafkaText.decode(record.value));
   validateRow(row);
   return row;
 }

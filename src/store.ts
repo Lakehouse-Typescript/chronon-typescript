@@ -36,6 +36,7 @@ import {
   project,
   read,
   required,
+  snapshotRow,
   stringify,
   timeAt,
   validateRow,
@@ -165,8 +166,7 @@ export class FeatureStore<const P extends Project = Project> {
       check(table, 'UNKNOWN_SOURCE', `Unknown table ${batch.table}`);
       check(Array.isArray(batch.rows), 'INVALID_ROW', `Expected rows for ${batch.table}`);
       for (const input of batch.rows) {
-        validateRow(input);
-        const row = structuredClone(input);
+        const row = snapshotRow(input);
         if (table.eventId) {
           const id = keyFor(row, table.eventId);
           check(id !== null, 'INVALID_ROW', 'Event IDs must be non-null');

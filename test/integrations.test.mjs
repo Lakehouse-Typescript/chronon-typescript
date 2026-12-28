@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { FeatureStore } from 'chronon-typescript';
 import {
+  decodeKafka,
   ingestKafka,
   pollKafka,
   RedisFeatures,
@@ -24,6 +25,18 @@ const record = (partition, offset, row = { user: 1, ts: 0 }) => ({
   partition,
   offset,
   value: Buffer.from(JSON.stringify(row)),
+});
+
+test('Kafka JSON decoding preserves escaped bigint keys and resets between messages', () => {
+  const decode = (raw) => decodeKafka({ ...record(0, 0n), value: Buffer.from(raw) });
+  assert.deepEqual(decode('{"name":"東京","n":2}'), { name: '東京', n: 2 });
+  assert.deepEqual(decode('{"id":{"\\u0024bi\\u0067int":"9007199254740993"}}'), {
+    id: 9007199254740993n,
+  });
+  assert.throws(() => decode('{"id":{"\\u0024bigint":"1.5"}}'), { code: 'INVALID_ROW' });
+  assert.throws(() => decode([0xc3]), TypeError);
+  assert.deepEqual(decode('\uFEFF{"name":"München"}'), { name: 'München' });
+  assert.throws(() => decode('{"amount":1e999}'), { code: 'INVALID_ROW' });
 });
 
 test('Kafka saves before commit, retries idempotently and rolls back failed multi-partition batches', async () => {

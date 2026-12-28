@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { FeatureStore } from 'chronon-typescript';
+import { FeatureStore, parse } from 'chronon-typescript';
 import { flinkSink, ingestIceberg, ingestRows } from 'chronon-typescript/integrations';
 
 function features() {
@@ -18,6 +18,34 @@ function features() {
 }
 
 const event = { id: 9007199254740993n, user: 1, amount: 4, ts: 0 };
+
+test('row snapshots isolate nested values and keep scalar ID types distinct across restore', async () => {
+  const store = features();
+  const shared = { list: [1n, 'first'] };
+  const item = Object.assign(Object.create(null), event, { id: 1, value: shared, other: shared });
+  function* source() {
+    yield item;
+    shared.list[1] = 'second';
+    item.id = '1';
+    yield item;
+    shared.list.length = 0;
+    yield { ...event, id: 1n, value: null };
+  }
+  assert.deepEqual(await ingestRows(store, 'orders', source()), { accepted: 3, duplicates: 0 });
+  const checkpoint = store.checkpoint();
+  const rows = parse(checkpoint).tables.orders;
+  assert.deepEqual(
+    rows.map((r) => [r.id, r.value]),
+    [
+      [1, { list: [1n, 'first'] }],
+      ['1', { list: [1n, 'second'] }],
+      [1n, null],
+    ],
+  );
+  const restored = FeatureStore.restore(checkpoint);
+  assert.deepEqual(restored.ingest('orders', rows), { accepted: 0, duplicates: 3 });
+  assert.equal(restored.checkpoint(), checkpoint);
+});
 
 test('ingestRows snapshots reused records, flushes the tail and counts duplicates on replay', async () => {
   const store = features();
