@@ -173,6 +173,20 @@ test('MLflow records the training digest and row count on an isolated SQLite run
     const saved = await client.getRun(run.info.run_id);
     assert.equal(saved.data.tags.find((t) => t.key === 'chronon.digest').value, data.digest);
     assert.equal(saved.data.metrics.find((m) => m.key === 'chronon.rows').value, 8);
+    assert.deepEqual(await client.searchDatasets([experiment]), []);
+    const smaller = new FeatureStore(config, { orders }).trainingSet('score', labels.slice(1));
+    for (const snapshot of [data, smaller, data]) {
+      await logTrainingSet(client, run.info.run_id, snapshot, { dataset: true });
+    }
+    const summaries = await client.searchDatasets([experiment]);
+    assert.deepEqual(summaries.map((s) => s.digest).sort(), [data.digest, smaller.digest].sort());
+    assert.ok(summaries.every((s) => s.name === 'score' && s.context === 'training'));
+    const inputs = (await client.getRun(run.info.run_id)).inputs.dataset_inputs;
+    assert.equal(inputs.length, 2);
+    for (const { dataset } of inputs) {
+      assert.equal(dataset.source_type, 'chronon');
+      assert.deepEqual(JSON.parse(dataset.source), { join: 'score', version: data.version });
+    }
   } finally {
     await server.close();
   }

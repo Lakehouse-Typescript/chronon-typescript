@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { FeatureStore } from 'chronon-typescript';
+import { analyze, FeatureStore } from 'chronon-typescript';
+import { fingerprint } from '../dist/values.js';
 
 test('cached ranges match direct calculations through out-of-order inserts, growing tails, nulls, and recovery', () => {
   const aggs = ['count', 'sum', 'average', 'variance', 'min', 'max', 'first', 'last'].map(
@@ -70,6 +71,94 @@ test('cached ranges match direct calculations through out-of-order inserts, grow
       verify(store, at);
   }
   verify(FeatureStore.restore(store.checkpoint()), 4107);
+});
+
+test('shifted statistics agree across cached blocks, partial windows, late rows and restore', () => {
+  const origin = 1e16;
+  const aggregations = ['average', 'variance', 'skew', 'kurtosis'].map((operation) => ({
+    operation,
+    inputColumn: 'v',
+    windows: ['1s'],
+  }));
+  const config = {
+    groupBys: ['cached', 'direct'].map((name) => ({
+      name,
+      keys: ['id'],
+      aggregations,
+      sources: [
+        {
+          table: 'rows',
+          topic: 'r',
+          ...(name === 'direct' && { query: { availableAtColumn: 'seen' } }),
+        },
+      ],
+    })),
+  };
+  const store = new FeatureStore(config);
+  const rows = [];
+  function verify(target, at) {
+    const values = rows
+      .filter((r) => r.ts >= at - 1000 && r.ts < at && r.v !== null)
+      .map((r) => r.v - origin);
+    const n = values.length;
+    const mean = values.reduce((s, x) => s + x, 0) / n;
+    const moment = (k) => values.reduce((s, x) => s + (x - mean) ** k, 0) / n;
+    const variance = moment(2);
+    for (const name of ['cached', 'direct']) {
+      const result = target.fetchGroupBy(name, { id: 1 }, at);
+      assert.equal(result.v_average_1s, origin + mean);
+      assert.ok(Math.abs(result.v_variance_1s - variance) < 1e-10);
+      assert.ok(Math.abs(result.v_skew_1s - moment(3) / variance ** 1.5) < 1e-12);
+      assert.ok(Math.abs(result.v_kurtosis_1s - (moment(4) / variance ** 2 - 3)) < 1e-12);
+    }
+  }
+  for (const offset of [0, 1]) {
+    const added = Array.from({ length: 700 }, (_, i) => {
+      const ts = 2 * i + offset;
+      const v = ts % 29 === 0 ? null : origin + 2 * ((i % 7) + Math.floor(i / 64));
+      return { id: 1, ts, seen: ts + 1, v };
+    });
+    rows.push(...added);
+    store.ingest('rows', added);
+    for (const at of [128, 256, 512, 1027, 1273, 1400, 1027]) verify(store, at);
+    verify(FeatureStore.restore(store.checkpoint()), 1273);
+  }
+});
+
+test('only affected projects get a new statistics version when restoring source checkpoints', () => {
+  for (const operation of ['sum', 'average', 'variance', 'skew', 'kurtosis']) {
+    const group = {
+      name: 'stats',
+      keys: ['id'],
+      sources: [{ table: 'rows', topic: 'r' }],
+      aggregations: [{ inputColumn: 'v', operation }],
+    };
+    for (const timed of [false, true]) {
+      const join = {
+        name: 'score',
+        joinParts: [{ groupBy: 'stats' }],
+        bootstrapParts: [{ table: 'log', keyColumns: ['id'], query: { timeColumn: 'recorded' } }],
+      };
+      const config = { groupBys: [group], joins: timed ? [join] : [] };
+      const previous = fingerprint(timed ? { config, joinVisibility: 2 } : config);
+      const { version } = analyze(config);
+      const store = new FeatureStore(config, { rows: [{ id: 1, v: 7, ts: 0 }] });
+      const checkpoint = store.checkpoint();
+      const restored = FeatureStore.restore(checkpoint, version);
+      assert.equal(restored.version, version);
+      assert.deepEqual(
+        restored.fetchGroupBy('stats', { id: 1 }, 1),
+        store.fetchGroupBy('stats', { id: 1 }, 1),
+      );
+      if (operation === 'sum') assert.equal(version, previous);
+      else {
+        assert.notEqual(version, previous);
+        assert.throws(() => FeatureStore.restore(checkpoint, previous), {
+          code: 'INVALID_CHECKPOINT',
+        });
+      }
+    }
+  }
 });
 
 test('snapshot membership follows visible inputs even for all-null rows or non-null defaults', () => {

@@ -26,6 +26,7 @@ await ingestIceberg(store, 'orders', table, { scan: { snapshotId: 123n } });
 await appendTrainingSet(table, data, (row) => ({ amount: Number(row.amount) }));
 await new RedisFeatures(client).publish(store, 'score', { id: 1 }, 0);
 await logTrainingSet(tracker, 'run', data);
+await logTrainingSet(tracker, 'run', data, { dataset: true });
 await pollKafka(store, 'orders', kafka, async (state) => {
   FeatureStore.restore(state);
 });

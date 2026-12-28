@@ -145,7 +145,7 @@ export class History {
   }
 
   /** Validate first. Commit closures only mutate indexes after every table succeeds. */
-  prepare(table: string, raw: Row, order: number): Apply {
+  prepare(table: string, raw: Row, order: number, upstreamAvailable?: bigint): Apply {
     const { spec, transform } = this.plan;
     const query = spec.query;
     if (!inPartition(query, raw)) return skip;
@@ -185,7 +185,10 @@ export class History {
       row: row ?? {},
       key,
       time,
-      available,
+      available:
+        upstreamAvailable !== undefined && upstreamAvailable > available
+          ? upstreamAvailable
+          : available,
       sequence: seq,
       order,
       source: this.source,

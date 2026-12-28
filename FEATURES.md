@@ -20,6 +20,10 @@ Choose an `inputColumn` for each aggregation. Omitting it for `count` counts row
 | `approx_percentile` | KLL quantiles in requested order | `percentiles` defaults to `[0.5]`, `k` ranges from 8 to 65535, default 128 |
 | `approx_histogram_k` | Up to k frequent items and their estimated counts | `k` defaults to 8 |
 
+Average combines exact totals across cached ranges and rounds the final result to a JavaScript number. Variance, skew and kurtosis track differences from a local reference value. For readings of `1e16`, `1e16 + 2`, `1e16 + 4` and `1e16 + 6`, the population variance is `5`, skew is `0` and excess kurtosis is approximately `-1.36`.
+
+Projects using these four operations receive a new feature version. When upgrading, restore your source checkpoint with `FeatureStore.restore(checkpoint)`, refresh cached features using `store.version` and write daily backfills to a fresh directory.
+
 The approximate operations use [DataSketches](https://github.com/Lakehouse-Typescript/datasketches). The percentile sketch uses a fixed seed for repeatable reads. Statistical estimates can vary between runtimes. For feature parity checks, choose tolerances appropriate to the estimator and dataset.
 
 For example, `{ operation: 'last_k', inputColumn: 'sku', k: 3, windows: ['1h', '7d'], buckets: ['channel'] }` produces `sku_last3_1h_by_channel` and `sku_last3_7d_by_channel`.

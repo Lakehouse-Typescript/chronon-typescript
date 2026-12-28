@@ -45,8 +45,12 @@ import {
 interface Table {
   rows: Row[];
   histories: History[];
-  eventId?: readonly string[];
   ids: Map<string, Row>;
+}
+
+// Compare publication instants on the same clock as History. Keep the original row for queries.
+function eventIdentityRow(row: Row, partition?: string): Row {
+  return partition ? { ...row, [partition]: timeAt(row, partition) } : row;
 }
 
 export interface BackfillOptions {
@@ -99,7 +103,7 @@ export class FeatureStore<const P extends Project = Project> {
   #revision = 0;
   readonly #tables = new Map<string, Table>();
   readonly #histories = new Map<GroupPlan, History[]>();
-  readonly #bootstrap = new Map<BootstrapPlan, Map<string, Row>>();
+  readonly #bootstrap = new Map<BootstrapPlan, Map<string, { row: Row; visibleAt?: bigint }>>();
   readonly #materialized = new Set<GroupPlan>();
   readonly #offsets = new Map<string, bigint>();
   readonly version: string;
@@ -112,20 +116,7 @@ export class FeatureStore<const P extends Project = Project> {
     for (const group of this.#plan.groups.values()) {
       const histories = group.sources.map((plan, i) => {
         const history = new History(group, i);
-        for (const name of plan.tables) {
-          const table = this.#tables.get(name)!;
-          table.histories.push(history);
-          if (plan.spec.kind !== 'entities' && plan.spec.kind !== 'join' && plan.spec.eventId) {
-            const id = [...plan.spec.eventId];
-            if (plan.spec.cumulative) id.unshift(plan.spec.query?.partitionColumn ?? 'ds');
-            check(
-              !table.eventId || canonical(id) === canonical(table.eventId),
-              'INVALID_CONFIG',
-              `Conflicting event IDs for ${name}`,
-            );
-            table.eventId = id;
-          }
-        }
+        for (const name of plan.tables) this.#tables.get(name)!.histories.push(history);
         return history;
       });
       this.#histories.set(group, histories);
@@ -165,16 +156,18 @@ export class FeatureStore<const P extends Project = Project> {
       const table = this.#tables.get(batch.table);
       check(table, 'UNKNOWN_SOURCE', `Unknown table ${batch.table}`);
       check(Array.isArray(batch.rows), 'INVALID_ROW', `Expected rows for ${batch.table}`);
+      const eventId = this.#plan.eventIds.get(batch.table);
       for (const input of batch.rows) {
         const row = snapshotRow(input);
-        if (table.eventId) {
-          const id = keyFor(row, table.eventId);
+        if (eventId) {
+          const identity = eventIdentityRow(row, eventId.partition);
+          const id = keyFor(identity, eventId.columns);
           check(id !== null, 'INVALID_ROW', 'Event IDs must be non-null');
           const pending = staged.get(table) ?? new Map<string, Row>();
           const prior = pending.get(id) ?? table.ids.get(id);
           if (prior) {
             check(
-              canonical(prior) === canonical(row),
+              canonical(eventIdentityRow(prior, eventId.partition)) === canonical(identity),
               'CONFLICT',
               `Conflicting event ID in ${batch.table}`,
             );
@@ -267,13 +260,16 @@ export class FeatureStore<const P extends Project = Project> {
         const row = upstream.transform(raw);
         if (!row) continue;
         const at = upstream.time(raw);
+        // Enrich at prediction time, then publish once the observation itself is available.
+        const column = left.query?.availableAtColumn;
+        const available = column ? timeAt(raw, column) : at;
         const enriched = combine(
           row,
-          this.#lookup(upstream, row, at, this.#precomputed(upstream, row)),
+          this.#lookup(upstream, row, at, this.#precomputed(upstream, row, at)),
           true,
         );
         const event = source.spec.query?.timeColumn ? enriched : { ...enriched, ts: at };
-        history.prepare(left.table, event, order)();
+        history.prepare(left.table, event, order, available > at ? available : at)();
       }
       histories[i] = history;
     }
@@ -285,7 +281,7 @@ export class FeatureStore<const P extends Project = Project> {
     return evaluate(group, this.#resolve(group), keys, at);
   }
 
-  #precomputed(join: JoinPlan, row: Row): Features {
+  #precomputed(join: JoinPlan, row: Row, at: bigint): Features {
     const covered: Features = {};
     for (const part of join.bootstrap) {
       let index = this.#bootstrap.get(part);
@@ -300,17 +296,17 @@ export class FeatureStore<const P extends Project = Project> {
             'CONFLICT',
             'Bootstrap keys must be unique and non-null in ' + part.table,
           );
-          index.set(id, saved);
+          index.set(id, { row: saved, visibleAt: part.visibleAt?.(raw) });
         }
         this.#bootstrap.set(part, index);
       }
       if (!index.size) continue;
       const id = keyFor(row, part.keys);
       const saved = id === null ? undefined : index.get(id);
-      if (!saved) continue;
+      if (!saved || (saved.visibleAt !== undefined && saved.visibleAt > at)) continue;
       for (const name of join.raw)
-        if (!Object.hasOwn(covered, name) && Object.hasOwn(saved, name))
-          covered[name] = saved[name]!;
+        if (!Object.hasOwn(covered, name) && Object.hasOwn(saved.row, name))
+          covered[name] = saved.row[name]!;
     }
     return covered;
   }
@@ -468,7 +464,7 @@ export class FeatureStore<const P extends Project = Project> {
         if (age < BigInt(leftEndOffset) || age > BigInt(leftStartOffset)) continue;
         labels = this.#parts(join.labels, row, labelAt, {});
       }
-      const features = this.#lookup(join, row, time, this.#precomputed(join, row));
+      const features = this.#lookup(join, row, time, this.#precomputed(join, row, time));
       output.push(combine(combine(row, features, true), labels));
     }
     return structuredClone(output);

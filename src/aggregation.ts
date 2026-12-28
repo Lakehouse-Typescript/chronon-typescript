@@ -57,6 +57,47 @@ function finite(value: number): number {
   return value;
 }
 
+// Every finite double is an integer multiple of 2^-1074. Keep ordinary integer
+// totals on the fast path, promoting to these units before losing any bits.
+const double = new DataView(new ArrayBuffer(8));
+const implicitBit = 1n << 52n;
+
+function meanUnits(value: number | bigint): bigint {
+  if (typeof value === 'bigint') return value;
+  if (Number.isSafeInteger(value)) return BigInt(value) << 1074n;
+  double.setFloat64(0, Math.abs(value));
+  const bits = double.getBigUint64(0);
+  const exponent = bits >> 52n;
+  const fraction = bits & (implicitBit - 1n);
+  const units = exponent === 0n ? fraction : (implicitBit + fraction) << (exponent - 1n);
+  return value < 0 ? -units : units;
+}
+
+function addMeanTotals(left: number | bigint, right: number | bigint): number | bigint {
+  if (typeof left === 'number' && typeof right === 'number' && Number.isSafeInteger(right)) {
+    const sum = left + right;
+    if (Number.isSafeInteger(sum)) return sum;
+  }
+  return meanUnits(left) + meanUnits(right);
+}
+
+function average(total: number | bigint, n: number): number {
+  if (typeof total === 'number') return total / n;
+  const magnitude = total < 0n ? -total : total;
+  const count = BigInt(n);
+  // Round the exact quotient to 53 significant bits, ties to even. A shift
+  // of zero also covers subnormal results, down to a single 2^-1074 unit.
+  const whole = magnitude / count;
+  const shift = BigInt(Math.max(0, whole.toString(2).length - 53));
+  const divisor = count << shift;
+  let significand = whole >> shift;
+  const twiceRemainder = (magnitude - significand * divisor) * 2n;
+  if (twiceRemainder > divisor || (twiceRemainder === divisor && significand % 2n === 1n))
+    significand++;
+  const result = Number(significand) * 2 ** (Number(shift) - 1074);
+  return total < 0n ? -result : result;
+}
+
 function ranked(entries: Iterable<[string, number]>, limit?: number): Value {
   const pairs = [...entries].sort(([a, x], [b, y]) => y - x || compare(a, b));
   return Object.fromEntries(pairs.slice(0, limit));
@@ -81,7 +122,8 @@ function putRanked(values: Value[], value: Scalar, k: number, descending: boolea
 class Reducer {
   private readonly spec: Aggregation;
   private n = 0;
-  private mean = 0;
+  private origin = 0;
+  private offsetSum = 0;
   private m2 = 0;
   private m3 = 0;
   private m4 = 0;
@@ -138,28 +180,28 @@ class Reducer {
         this.addTotal(value);
         break;
       case 'average':
+        this.total = addMeanTotals(this.total, numeric(value));
+        break;
       case 'variance':
       case 'skew':
       case 'kurtosis': {
         const n = this.n;
         const x = numeric(value);
         if (n === 1) {
-          this.mean = x;
+          this.origin = x;
           break;
         }
-        const delta = x - this.mean;
+        // Center before updating the mean so changes smaller than one unit
+        // of precision at the original magnitude still affect the moments.
+        const offset = x - this.origin;
+        const delta = offset - this.offsetSum / (n - 1);
         const d = delta / n;
-        if (op === 'average') {
-          // Opposite finite extremes can have an infinite difference.
-          this.mean = Number.isFinite(delta) ? this.mean + d : this.mean * ((n - 1) / n) + x / n;
-          break;
-        }
         const term = delta * d * (n - 1);
         if (op === 'kurtosis')
           this.m4 += term * d * d * (n * n - 3 * n + 3) + 6 * d * d * this.m2 - 4 * d * this.m3;
         if (op !== 'variance') this.m3 += term * d * (n - 2) - 3 * d * this.m2;
         this.m2 += term;
-        this.mean += d;
+        this.offsetSum += offset;
         break;
       }
       case 'unique_count':
@@ -221,18 +263,19 @@ class Reducer {
         if (right.correction) this.addTotal(right.correction);
         break;
       case 'average':
+        this.total = addMeanTotals(this.total, right.total);
+        break;
       case 'variance': {
         if (!this.n) {
-          this.mean = right.mean;
+          this.origin = right.origin;
+          this.offsetSum = right.offsetSum;
           this.m2 = right.m2;
           break;
         }
-        const delta = right.mean - this.mean;
-        if (this.spec.operation === 'variance')
-          this.m2 += right.m2 + delta * (delta * (this.n * (right.n / n)));
-        this.mean = Number.isFinite(delta)
-          ? this.mean + delta * (right.n / n)
-          : this.mean * (this.n / n) + right.mean * (right.n / n);
+        const shift = right.origin - this.origin;
+        const delta = shift + (right.offsetSum / right.n - this.offsetSum / this.n);
+        this.m2 += right.m2 + delta * (delta * (this.n * (right.n / n)));
+        this.offsetSum += right.offsetSum + shift * right.n;
         break;
       }
       case 'min':
@@ -277,7 +320,7 @@ class Reducer {
       case 'last_k':
         return this.many.map((_, i) => this.many[(this.n - 1 - i) % this.many.length]!);
       case 'average':
-        return finite(this.mean);
+        return average(this.total, this.n);
       case 'variance':
         return finite(this.m2 / this.n);
       case 'skew':

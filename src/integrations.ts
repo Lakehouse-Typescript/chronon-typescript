@@ -74,12 +74,14 @@ async function ingestBatches<T>(
   return result;
 }
 
+/** Copy each destination row before the mapper reuses its working storage. */
 export function appendTrainingSet<T extends object, R>(
   table: { append(rows: T[]): Promise<R> },
   data: TrainingSet,
   map: (row: Row) => T,
+  copy: (row: T) => T = structuredClone,
 ): Promise<R> {
-  return table.append(data.rows.map(map));
+  return table.append(data.rows.map((row) => copy(map(snapshotRow(row)))));
 }
 
 export interface KafkaRecord {
@@ -114,7 +116,11 @@ export function ingestKafka<R extends KafkaRecord>(
     );
     const id = `${record.topic}:${record.partition}`;
     const stream = streams.get(id) ?? [];
-    stream.push({ offset: record.offset, row: decode(record) });
+    // The built-in decoder already owns a fresh JSON tree. Custom decoders
+    // can reuse the same object across records and even across partitions.
+    const { offset } = record;
+    const row = decode(record);
+    stream.push({ offset, row: decode === decodeKafka ? row : snapshotRow(row) });
     streams.set(id, stream);
   }
   return store.ingestStreams(
@@ -260,16 +266,47 @@ export interface TrackingClient {
   ): Promise<unknown>;
 }
 
+export interface DatasetTrackingClient extends TrackingClient {
+  logInputs(
+    runId: string,
+    data: {
+      datasets: {
+        dataset: { name: string; digest: string; source_type: string; source: string };
+        tags: { key: string; value: string }[];
+      }[];
+    },
+  ): Promise<unknown>;
+}
+
+export interface DatasetLogOptions {
+  dataset: true;
+  timestamp?: number;
+}
+
+/** Record each distinct training snapshot as a searchable MLflow dataset input. */
+export function logTrainingSet(
+  client: DatasetTrackingClient,
+  runId: string,
+  training: TrainingSet,
+  options: DatasetLogOptions,
+): Promise<void>;
 /** Log identifiers and counts to an existing run. Feature values stay with the caller. */
-export async function logTrainingSet(
+export function logTrainingSet(
   client: TrackingClient,
   runId: string,
   training: TrainingSet,
-  timestamp = Date.now(),
+  timestamp?: number,
+): Promise<void>;
+export async function logTrainingSet(
+  client: TrackingClient | DatasetTrackingClient,
+  runId: string,
+  training: TrainingSet,
+  options: number | DatasetLogOptions = Date.now(),
 ): Promise<void> {
   const { digest, ...data } = training;
   check(fingerprint(data) === digest, 'CONFLICT', 'Training data changed after materialization');
-  await client.logBatch(runId, {
+  const timestamp = typeof options === 'number' ? options : (options?.timestamp ?? Date.now());
+  const batch = {
     tags: [
       { key: 'chronon.join', value: data.join },
       { key: 'chronon.version', value: data.version },
@@ -279,5 +316,32 @@ export async function logTrainingSet(
       { key: 'chronon.rows', value: data.rows.length, timestamp },
       { key: 'chronon.features', value: data.features.length, timestamp },
     ],
-  });
+  };
+  if (typeof options !== 'number') {
+    check(options?.dataset === true, 'INVALID_REQUEST', 'Set dataset to true to record an input');
+    check(
+      Number.isSafeInteger(timestamp),
+      'INVALID_REQUEST',
+      'Use an integer millisecond timestamp',
+    );
+    check(
+      'logInputs' in client && typeof client.logInputs === 'function',
+      'INTEGRATION_ERROR',
+      'Use a tracking client with logInputs to record a dataset',
+    );
+    await client.logInputs(runId, {
+      datasets: [
+        {
+          dataset: {
+            name: data.join,
+            digest,
+            source_type: 'chronon',
+            source: JSON.stringify({ join: data.join, version: data.version }),
+          },
+          tags: [{ key: 'mlflow.data.context', value: 'training' }],
+        },
+      ],
+    });
+  }
+  await client.logBatch(runId, batch);
 }

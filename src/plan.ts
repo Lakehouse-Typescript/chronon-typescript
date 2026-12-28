@@ -14,7 +14,16 @@ import {
   type Row,
   type Source,
 } from './types.js';
-import { duration, fingerprint, isRecord, micros, project, required } from './values.js';
+import {
+  canonical,
+  duration,
+  fingerprint,
+  isRecord,
+  micros,
+  project,
+  required,
+  timeAt,
+} from './values.js';
 
 export interface Output {
   name: string;
@@ -50,6 +59,7 @@ export interface BootstrapPlan {
   table: string;
   keys: readonly string[];
   transform: (row: Row) => Row | null;
+  visibleAt?: (row: Row) => bigint;
 }
 
 export interface JoinPlan {
@@ -75,6 +85,7 @@ export interface Plan {
   groups: Map<string, GroupPlan>;
   joins: Map<string, JoinPlan>;
   tables: Set<string>;
+  eventIds: Map<string, { columns: readonly string[]; partition?: string }>;
 }
 
 function options(value: unknown, fields: string, context: string): void {
@@ -306,6 +317,18 @@ function timeExpression(query?: Query) {
   };
 }
 
+// Untimed logs are keyed by request alone. Resolve explicit clocks before projection.
+function bootstrapClock(query?: Query) {
+  const recorded = query?.timeColumn === undefined ? undefined : timeExpression(query);
+  const column = query?.availableAtColumn;
+  if (!column) return recorded;
+  return (row: Row) => {
+    const published = timeAt(row, column);
+    const event = recorded?.(row);
+    return event !== undefined && event > published ? event : published;
+  };
+}
+
 function sourcePlan(source: Source, group: GroupBy, outputs: Output[]): SourcePlan {
   check(isRecord(source), 'INVALID_CONFIG', 'Expected a source');
   const tables: string[] = [];
@@ -474,7 +497,12 @@ function compileJoin(spec: Join, groups: Map<string, GroupPlan>): JoinPlan {
     options(b, 'table query keyColumns', 'bootstrap part');
     objectName(b.table);
     names(b.keyColumns, 'bootstrap keys');
-    return { table: b.table, keys: b.keyColumns, transform: transform(b.query, b.keyColumns) };
+    return {
+      table: b.table,
+      keys: b.keyColumns,
+      transform: transform(b.query, b.keyColumns),
+      visibleAt: bootstrapClock(b.query),
+    };
   });
   if (spec.externalParts !== undefined) array(spec.externalParts, 'external parts');
   const external = (spec.externalParts ?? []).map((part) => {
@@ -580,11 +608,28 @@ export function compile(config: Project): Plan {
   const groups = new Map<string, GroupPlan>();
   const joins = new Map<string, JoinPlan>();
   const tables = new Set<string>();
+  const eventIds: Plan['eventIds'] = new Map();
   for (const spec of config.groupBys) {
     const group = compileGroup(spec);
     check(!groups.has(spec.name), 'INVALID_CONFIG', `Duplicate GroupBy ${spec.name}`);
     groups.set(spec.name, group);
-    for (const s of group.sources) for (const t of s.tables) tables.add(t);
+    for (const { spec: source, tables: inputs } of group.sources) {
+      for (const table of inputs) tables.add(table);
+      if (source.kind === 'join' || source.kind === 'entities' || !source.eventId) continue;
+      // Rows are ingested once per physical table, before any source projections.
+      const partition = source.cumulative ? (source.query?.partitionColumn ?? 'ds') : undefined;
+      const columns = partition
+        ? [partition, ...source.eventId.filter((key) => key !== partition)]
+        : source.eventId;
+      const id = { columns, partition };
+      const prior = eventIds.get(source.table);
+      check(
+        !prior || canonical(prior) === canonical(id),
+        'INVALID_CONFIG',
+        `Conflicting event IDs for ${source.table}`,
+      );
+      eventIds.set(source.table, id);
+    }
   }
   for (const spec of config.joins ?? []) {
     const join = compileJoin(spec, groups);
@@ -593,6 +638,8 @@ export function compile(config: Project): Plan {
     if (spec.left) tables.add(spec.left.table);
     for (const b of join.bootstrap) tables.add(b.table);
   }
+  // Separate cached features and completed training days computed with earlier visibility rules.
+  let timed = [...joins.values()].some((join) => join.bootstrap.some((part) => part.visibleAt));
   const visiting = new Set<GroupPlan>(),
     visited = new Set<GroupPlan>();
   function visit(group: GroupPlan): void {
@@ -607,6 +654,7 @@ export function compile(config: Project): Plan {
           'INVALID_CONFIG',
           'Join source requires a Join with a left table: ' + spec.join,
         );
+        if (spec.query?.timeColumn || upstream.spec.left.query?.availableAtColumn) timed = true;
         for (const part of upstream.parts) visit(part.group);
         for (const part of upstream.external) if (part.offline) visit(part.offline);
       }
@@ -614,7 +662,23 @@ export function compile(config: Project): Plan {
     visited.add(group);
   }
   for (const group of groups.values()) visit(group);
-  return { config, groups, joins, tables, version: fingerprint(config) };
+  const statistics = [...groups.values()].some((group) =>
+    group.outputs.some(({ agg }) =>
+      ['average', 'variance', 'skew', 'kurtosis'].includes(agg.operation),
+    ),
+  );
+  const partitioned = [...eventIds.values()].some((id) => id.partition !== undefined);
+  const version = fingerprint(
+    timed || statistics || partitioned
+      ? {
+          config,
+          ...(timed && { joinVisibility: 2 }),
+          ...(statistics && { statistics: 2 }),
+          ...(partitioned && { cumulativeEventIds: 2 }),
+        }
+      : config,
+  );
+  return { config, groups, joins, tables, eventIds, version };
 }
 
 export function analyze(config: Project) {

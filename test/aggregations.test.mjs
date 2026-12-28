@@ -75,6 +75,43 @@ test('large finite inputs retain their mean and constant variance across cached 
   }
 });
 
+test('small differences survive a large common offset in all four statistics', () => {
+  const stats = ['average', 'variance', 'skew', 'kurtosis'].map((operation) => ({
+    operation,
+    inputColumn: 'v',
+  }));
+  for (const origin of [1e16, -1e16]) {
+    const values = [origin, origin + 2, origin + 4, origin + 6];
+    for (const input of [values, values.toReversed()]) {
+      const result = run(stats, input);
+      assert.equal(result.v_average, origin + 3);
+      assert.equal(result.v_variance, 5);
+      assert.equal(result.v_skew, 0);
+      assert.ok(Math.abs(result.v_kurtosis + 1.36) < 1e-14);
+    }
+  }
+});
+
+test('average rounds once after cancellation, including across cached blocks', () => {
+  const avg = [{ operation: 'average', inputColumn: 'v' }];
+  const max = Number.MAX_VALUE;
+  const min = Number.MIN_VALUE;
+  for (const [values, expected] of [
+    [[1e16, 1, -1e16], 1 / 3],
+    [[1e16, 1e16 + 2, 1e16 + 2], 1e16 + 2],
+    [[max, max, 1, -max, -max], 0.2],
+    [[max, max, max], max],
+    [[min, 0], 0],
+    [[min, 2 * min], 2 * min],
+    [[-min, -2 * min], -2 * min],
+    [[...Array(64).fill(max), 3, ...Array(64).fill(-max)], 3 / 129],
+    [[...Array(64).fill(3), ...Array(64).fill(1.5)], 2.25],
+  ]) {
+    assert.equal(run(avg, values).v_average, expected);
+    assert.equal(run(avg, values.toReversed()).v_average, expected);
+  }
+});
+
 test('vectors, lists, maps, booleans, bigint and sparse buckets', () => {
   const sum = { inputColumn: 'v', operation: 'sum' };
   const avg = { inputColumn: 'v', operation: 'average', elementWise: true };
