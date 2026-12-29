@@ -36,6 +36,16 @@ Functions include `if`, `coalesce`, `nullif`, `concat`, `lower`, `upper`, `lengt
 
 Source expressions evaluate raw columns. GroupBy derivations read raw aggregates or vector fields. Join derivations read prefixed features and declared `context` values. Include `{ name: '*', expression: '*' }` to retain raw features alongside derived ones. Write transformations that depend on earlier derived outputs as a chain of Joins and GroupBys.
 
+### Filter on exact IDs
+
+Use `cast(ref as bigint) = 9007199254740993` to select a decimal ID supplied as text. Plain integer literals beyond JavaScript’s safe range use bigint. Decimal and exponent literals use numbers. For JSON input, send large IDs as strings or use the [bigint encoding](docs/semantics.md#choose-the-clock).
+
+With a bigint and another bigint or safe integer, `+`, `-`, `*` and `%` return an exact bigint. For example, `cast(units as bigint) * 100 - 1` keeps every cent. Division uses numbers and requires both operands to fit the numeric conversion. Use an explicit `cast(... as double)` when approximate arithmetic suits the feature.
+
+Cast before arithmetic when both inputs are numbers and the result could exceed the safe range. A sum can combine bigint values with safe integer defaults, as in `coalesce(cast(units as bigint), 0)`. The sum returns a bigint when the window includes a bigint value. Integer casts return null for unsafe number inputs. In `timeColumn`, a bigint result represents microseconds and a number represents milliseconds.
+
+Projects with computed SQL expressions receive a fresh feature version. Restore your source checkpoint with `FeatureStore.restore(checkpoint)`, refresh cached features under `store.version` and materialize training days in a fresh directory. Direct column projections keep their existing version.
+
 ## Compiled definitions
 
 `importChronon(value, options)` reads one or several named-field JSON files produced by the upstream compiler. It maps nested GroupBys and Joins, numeric operation IDs, hour and day windows, key mappings, queries, derivations, bootstrap rows, external schemas and label offsets into the native project format.

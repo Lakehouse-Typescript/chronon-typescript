@@ -596,6 +596,29 @@ function compileJoin(spec: Join, groups: Map<string, GroupPlan>): JoinPlan {
   };
 }
 
+// Source types are known only at ingestion. A computed expression may operate on
+// bigints even if its SQL consists solely of column names and a small literal.
+function usesExpressions(config: Project): boolean {
+  const computed = (sql: string) => !/^(?:\*|[a-zA-Z_]\w*|`(?:``|[^`])+`)$/.test(sql.trim());
+  const query = (q?: Query) =>
+    q &&
+    ((q.timeColumn && computed(q.timeColumn)) ||
+      q.wheres?.some(computed) ||
+      Object.values(q.selects ?? {}).some(computed));
+  const derived = (d: Derivation) => computed(d.expression);
+  return (
+    config.groupBys.some(
+      (g) => g.derivations?.some(derived) || g.sources.some((s) => query(s.query)),
+    ) ||
+    !!config.joins?.some(
+      (j) =>
+        j.derivations?.some(derived) ||
+        query(j.left?.query) ||
+        j.bootstrapParts?.some((p) => query(p.query)),
+    )
+  );
+}
+
 export function compile(config: Project): Plan {
   options(config, 'groupBys joins', 'project');
   check(
@@ -668,13 +691,15 @@ export function compile(config: Project): Plan {
     ),
   );
   const partitioned = [...eventIds.values()].some((id) => id.partition !== undefined);
+  const expressions = usesExpressions(config);
   const version = fingerprint(
-    timed || statistics || partitioned
+    timed || statistics || partitioned || expressions
       ? {
           config,
           ...(timed && { joinVisibility: 2 }),
           ...(statistics && { statistics: 2 }),
           ...(partitioned && { cumulativeEventIds: 2 }),
+          ...(expressions && { integerExpressions: 2 }),
         }
       : config,
   );

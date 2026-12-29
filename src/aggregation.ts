@@ -129,6 +129,7 @@ class Reducer {
   private m4 = 0;
   private total: number | bigint = 0;
   private correction = 0;
+  private integerOnly = true;
   private single: Value = null;
   private readonly many: Value[] = [];
   private distinct?: Set<Scalar>;
@@ -176,8 +177,7 @@ class Reducer {
         putRanked(this.many, value, k, op === 'top_k');
         break;
       case 'sum':
-        if (this.n === 1 && typeof value === 'bigint') this.total = 0n;
-        this.addTotal(value);
+        this.addTotal(value, typeof value === 'bigint' || Number.isSafeInteger(value));
         break;
       case 'average':
         this.total = addMeanTotals(this.total, numeric(value));
@@ -238,12 +238,19 @@ class Reducer {
     }
   }
 
-  private addTotal(value: Scalar): void {
-    if (typeof this.total === 'bigint') {
-      check(typeof value === 'bigint', 'INVALID_ROW', 'Use a consistent numeric type for sum');
+  private addTotal(value: Scalar, integerOnly: boolean): void {
+    if (typeof this.total === 'bigint' && typeof value === 'bigint') {
       this.total += value;
+      return;
+    }
+    this.integerOnly &&= integerOnly;
+    if (typeof this.total === 'bigint' || typeof value === 'bigint') {
+      check(this.integerOnly, 'INVALID_ROW', 'Combine bigint sums with safe integers');
+      // Preserve both parts of a numeric subtotal when a later row (or a
+      // cached block) introduces a bigint, e.g. coalesce(amount, 0).
+      this.total = BigInt(this.total) + BigInt(this.correction) + BigInt(value);
+      this.correction = 0;
     } else {
-      check(typeof value !== 'bigint', 'INVALID_ROW', 'Use a consistent numeric type for sum');
       const x = typeof value === 'boolean' ? Number(value) : numeric(value);
       const next = finite(this.total + x);
       this.correction +=
@@ -258,9 +265,8 @@ class Reducer {
     const n = this.n + right.n;
     switch (this.spec.operation) {
       case 'sum':
-        if (!this.n && typeof right.total === 'bigint') this.total = 0n;
-        this.addTotal(right.total);
-        if (right.correction) this.addTotal(right.correction);
+        this.addTotal(right.total, right.integerOnly);
+        if (right.correction) this.addTotal(right.correction, right.integerOnly);
         break;
       case 'average':
         this.total = addMeanTotals(this.total, right.total);

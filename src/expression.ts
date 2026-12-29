@@ -54,6 +54,48 @@ function finite(value: number): number | null {
   return Number.isFinite(value) ? value : null;
 }
 
+function numeric(value: Value): value is number | bigint {
+  return typeof value === 'number' || typeof value === 'bigint';
+}
+
+function arithmetic(op: string, a: Value, b: Value): Value {
+  check(numeric(a) && numeric(b), 'INVALID_ROW', 'Expected numeric operands');
+  if ((op === '/' || op === '%') && (b === 0 || b === 0n)) return null;
+  // A plain integer literal is usually a number. Promote it before combining it with a bigint.
+  if (
+    (typeof a === 'bigint' || typeof b === 'bigint') &&
+    (typeof a === 'bigint' || Number.isSafeInteger(a)) &&
+    (typeof b === 'bigint' || Number.isSafeInteger(b))
+  ) {
+    switch (op) {
+      case '+':
+        return BigInt(a) + BigInt(b);
+      case '-':
+        return BigInt(a) - BigInt(b);
+      case '*':
+        return BigInt(a) * BigInt(b);
+      case '%':
+        return BigInt(a) % BigInt(b);
+    }
+  }
+  const x = number(a),
+    y = number(b);
+  switch (op) {
+    case '+':
+      return finite(x + y);
+    case '-':
+      return finite(x - y);
+    case '*':
+      return finite(x * y);
+    case '/':
+      return finite(x / y);
+    case '%':
+      return finite(x % y);
+    default:
+      throw new ChrononError('INVALID_EXPRESSION', `Unknown operator ${op}`);
+  }
+}
+
 function truth(value: Value): boolean | null {
   check(
     value === null || typeof value === 'boolean',
@@ -92,24 +134,8 @@ function binary(op: string, left: Expression, right: Expression): Expression {
         return compare(a, b) >= 0;
       case '<=':
         return compare(a, b) <= 0;
-      case '+':
-        return typeof a === 'bigint' && typeof b === 'bigint'
-          ? a + b
-          : finite(number(a) + number(b));
-      case '-':
-        return typeof a === 'bigint' && typeof b === 'bigint'
-          ? a - b
-          : finite(number(a) - number(b));
-      case '*':
-        return typeof a === 'bigint' && typeof b === 'bigint'
-          ? a * b
-          : finite(number(a) * number(b));
-      case '/':
-        return finite(number(a) / number(b));
-      case '%':
-        return finite(number(a) % number(b));
       default:
-        throw new ChrononError('INVALID_EXPRESSION', `Unknown operator ${op}`);
+        return arithmetic(op, a, b);
     }
   };
 }
@@ -119,13 +145,14 @@ function cast(value: Value, type: string): Value {
   scalar(value);
   if (type === 'string') return String(value);
   if (type === 'boolean')
-    return value === true || value === 1 || value === 'true'
+    return value === true || value === 1 || value === 1n || value === 'true'
       ? true
-      : value === false || value === 0 || value === 'false'
+      : value === false || value === 0 || value === 0n || value === 'false'
         ? false
         : null;
   if (typeof value === 'string' && !value.trim()) return null;
   if (type === 'bigint') {
+    if (typeof value === 'number' && !Number.isSafeInteger(value)) return null;
     try {
       return BigInt(value);
     } catch {
@@ -133,7 +160,9 @@ function cast(value: Value, type: string): Value {
     }
   }
   const n = Number(value);
-  return finite(type === 'int' ? Math.trunc(n) : n);
+  if (type !== 'int') return finite(n);
+  const integer = Math.trunc(n);
+  return Number.isSafeInteger(integer) ? integer : null;
 }
 
 function call(name: string, args: Expression[]): Expression {
@@ -161,8 +190,9 @@ function call(name: string, args: Expression[]): Expression {
     case 'nullif':
       arity(2);
       return (row) => {
-        const v = a(row);
-        return v === b(row) ? null : v;
+        const v = a(row),
+          other = b(row);
+        return v === other || (numeric(v) && numeric(other) && compare(v, other) === 0) ? null : v;
       };
     case 'concat':
       arity(1, Infinity);
@@ -196,6 +226,10 @@ function call(name: string, args: Expression[]): Expression {
           check(typeof v === 'string', 'INVALID_ROW', `${name} expects a string`);
           return name === 'lower' ? v.toLowerCase() : v.toUpperCase();
         }
+        if (typeof v === 'bigint') {
+          if (name === 'abs') return v < 0n ? -v : v;
+          if (name === 'round' || name === 'floor' || name === 'ceil') return v;
+        }
         return finite(Math[name](number(v)));
       };
     case 'unix_timestamp':
@@ -224,15 +258,20 @@ function call(name: string, args: Expression[]): Expression {
     case 'least':
       arity(1, Infinity);
       return (row) => {
-        const values = args
-          .map((arg) => arg(row))
-          .filter((v) => v !== null)
-          .map(number);
-        return values.length === 0
-          ? null
-          : name === 'greatest'
-            ? Math.max(...values)
-            : Math.min(...values);
+        let best: number | bigint | null = null;
+        let hasBigint = false,
+          integral = true;
+        for (const arg of args) {
+          const value = arg(row);
+          if (value === null) continue;
+          check(numeric(value), 'INVALID_ROW', 'Expected a numeric argument for ' + name);
+          if (typeof value === 'bigint') hasBigint = true;
+          else if (!Number.isSafeInteger(value)) integral = false;
+          if (best === null || compare(value, best) === (name === 'greatest' ? 1 : -1))
+            best = value;
+        }
+        // A capped integer must keep the same type on both sides of the cap.
+        return hasBigint && integral ? BigInt(best!) : best;
       };
     default:
       throw new ChrononError('INVALID_EXPRESSION', `Unknown function ${name}`);
@@ -312,6 +351,10 @@ export function compileExpression(source: string, allowed?: ReadonlySet<string>)
     }
     if (/^[\d.]/.test(token)) {
       const value = Number(token);
+      if (!Number.isSafeInteger(value) && /^\d+$/.test(token)) {
+        const exact = BigInt(token);
+        return () => exact;
+      }
       check(Number.isFinite(value), 'INVALID_EXPRESSION', `Invalid number ${token}`);
       return () => value;
     }
@@ -362,11 +405,10 @@ export function compileExpression(source: string, allowed?: ReadonlySet<string>)
         if (obj === null || index === null) return null;
         if (
           Array.isArray(obj) &&
-          typeof index === 'number' &&
-          Number.isInteger(index) &&
+          (typeof index === 'bigint' || (typeof index === 'number' && Number.isInteger(index))) &&
           index >= 0
         )
-          return obj[index] ?? null;
+          return index < obj.length ? (obj[Number(index)] ?? null) : null;
         check(
           isRecord(obj) && typeof index === 'string',
           'INVALID_ROW',
