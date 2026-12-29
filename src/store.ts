@@ -372,9 +372,11 @@ export class FeatureStore<const P extends Project = Project> {
           const keys = Object.fromEntries(
             mapping.map(([left, right]) => [right, required(row, left)]),
           );
-          let values: Row;
+          let result: unknown;
           try {
-            values = await provider(structuredClone(keys), at, signal);
+            const output = provider(structuredClone(keys), at, signal);
+            // Awaiting a plain row would let the next call reuse its storage first.
+            result = typeof output?.then === 'function' ? await output : output;
           } catch (cause) {
             signal?.throwIfAborted();
             throw new ChrononError(
@@ -383,7 +385,7 @@ export class FeatureStore<const P extends Project = Project> {
               { cause },
             );
           }
-          validateRow(values);
+          const values = snapshotRow(result);
           for (const field of spec.fields) raw[prefix + field] = required(values, field);
         }),
       );

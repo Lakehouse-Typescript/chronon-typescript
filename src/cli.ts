@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { createRequire } from 'node:module';
 import { readFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
 import { materializeDays } from './backfill.js';
@@ -38,7 +39,11 @@ PROJECT accepts a definition file or a saved checkpoint.
   --output FILE         Write an atomic file instead of stdout
   --replace             Replace an existing output file
   --port NUMBER         HTTP port, default 9000
-  --help                Print help`;
+  -h, --help            Show this help
+      --version         Print the package version
+
+Example:
+  chronon validate project.json --data tables.json`;
 
 async function json(path: string) {
   return parse(await readFile(path, 'utf8'));
@@ -51,6 +56,11 @@ async function rows(path: string): Promise<Row[]> {
 }
 
 async function main() {
+  if (process.argv.length === 3 && process.argv[2] === '--version') {
+    const { version } = createRequire(import.meta.url)('../package.json') as { version: string };
+    console.log(version);
+    return;
+  }
   const { values: flags, positionals: args } = parseArgs({
     allowPositionals: true,
     options: {
@@ -186,6 +196,11 @@ async function main() {
   }
 }
 function fail(error: unknown) {
+  if (error instanceof Error && 'code' in error && error.code === 'ERR_PARSE_ARGS_UNKNOWN_OPTION') {
+    error.message =
+      error.message.split('. To specify a positional argument')[0] +
+      '\nRun chronon --help for usage.';
+  }
   console.error((error instanceof ChrononError ? error.code + ': ' : '') + messageOf(error));
   process.exitCode = 1;
 }

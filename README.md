@@ -1,19 +1,23 @@
-# Chronon TypeScript — Feature store for training and real-time serving
+# Chronon TypeScript
 
-Define features once and compute them at the time of each training observation or live request. This independent TypeScript implementation follows [Chronon’s feature model](https://chronon.ai/Concepts.html). A GroupBy aggregates events by key and a Join combines the results for a model.
+Define a feature such as a customer’s spending over the past week, then use it for both historical training data and live predictions. This independent implementation follows [Chronon’s feature model](https://chronon.ai/Concepts.html). A `GroupBy` aggregates events by key, and a `Join` combines features for a model.
 
 Node.js 22.15+ · [Quick start](#quick-start) · [Features](https://github.com/Lakehouse-Typescript/chronon-typescript/blob/main/FEATURES.md) · [Guide](https://github.com/Lakehouse-Typescript/chronon-typescript/blob/main/GUIDE.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE) · [Notice](NOTICE)
 
 ## Quick start
 
-In this checkout, the [churn example](examples/churn.mjs) compares historical features with live lookups at the same timestamps.
+Run the [churn example](examples/churn.mjs) from the repository root. It checks that training and live lookups agree at each observation time.
 
 ```sh
 npm ci
 npm run demo
 ```
 
-The three observations show spending totals of 30, 45 and 0. This smaller example shows exactly when Ada’s second payment enters the total. Save it as `payments.mjs` and run `node payments.mjs` after the demo.
+Ada’s `spent` total rises from `30` on June 4 to `45` on June 5, when the store learns about her second payment. Sam’s total on June 4 is `0`.
+
+### Check when a payment enters the total
+
+Now move the observation time by one millisecond. Save this as `payments.mjs` in the same directory and run `node payments.mjs`.
 
 ```js
 import { FeatureStore, defineProject } from 'chronon-typescript';
@@ -47,6 +51,6 @@ console.log(store.fetchJoin('churn', { customer: 'ada' }, 2000)); // { spent: 30
 console.log(store.fetchJoin('churn', { customer: 'ada' }, 2001)); // { spent: 45 }
 ```
 
-Aggregate windows close just before the observation timestamp. At 2,000 ms, training and serving both return 30. At 2,001 ms, the second payment brings the total to 45.
+The second payment lands at 2,000 ms. The one-hour window ends just before the observation time, so training and serving both return `30` at 2,000 ms. At 2,001 ms, that payment counts and the total is `45`.
 
 [CLI guide](GUIDE.md) · [Time semantics](docs/semantics.md) · [Online serving](docs/operations.md) · [Integrations](docs/integrations.md)

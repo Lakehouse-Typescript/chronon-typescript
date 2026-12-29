@@ -36,6 +36,14 @@ Functions include `if`, `coalesce`, `nullif`, `concat`, `lower`, `upper`, `lengt
 
 Source expressions evaluate raw columns. GroupBy derivations read raw aggregates or vector fields. Join derivations read prefixed features and declared `context` values. Include `{ name: '*', expression: '*' }` to retain raw features alongside derived ones. Write transformations that depend on earlier derived outputs as a chain of Joins and GroupBys.
 
+| Expression | Result |
+| --- | --- |
+| `` payload.`account.id` `` | Reads the literal key `account.id`, just like `payload['account.id']`. Double a backtick inside a quoted key to include it. |
+| `length('A🚀')` | Returns `2`. Strings count Unicode code points and arrays count entries. |
+| `round(-2.5)` | Returns `-3`. Halfway values round away from zero. |
+| `cast(active as boolean)` | Numeric zero is false and other numbers are true. Text accepts `true`, `t`, `yes`, `y`, `1` and `false`, `f`, `no`, `n`, `0` regardless of case. Other text yields null. |
+| `cast(16777217 as float)` | Returns `16777216` at 32-bit precision. Use `double` for 64-bit precision. Float casts accept decimal text and return null on overflow. |
+
 ### Filter on exact IDs
 
 Use `cast(ref as bigint) = 9007199254740993` to select a decimal ID supplied as text. Plain integer literals beyond JavaScript’s safe range use bigint. Decimal and exponent literals use numbers. For JSON input, send large IDs as strings or use the [bigint encoding](docs/semantics.md#choose-the-clock).
@@ -44,7 +52,7 @@ With a bigint and another bigint or safe integer, `+`, `-`, `*` and `%` return a
 
 Cast before arithmetic when both inputs are numbers and the result could exceed the safe range. A sum can combine bigint values with safe integer defaults, as in `coalesce(cast(units as bigint), 0)`. The sum returns a bigint when the window includes a bigint value. Integer casts return null for unsafe number inputs. In `timeColumn`, a bigint result represents microseconds and a number represents milliseconds.
 
-Projects with computed SQL expressions receive a fresh feature version. Restore your source checkpoint with `FeatureStore.restore(checkpoint)`, refresh cached features under `store.version` and materialize training days in a fresh directory. Direct column projections keep their existing version.
+Computed SQL expressions have a dedicated feature version for exact integer arithmetic. This update refreshes the version for projects using quoted fields after a dot, `length`, `round` or casts to `boolean` or `float`. Restore your source checkpoint with `FeatureStore.restore(checkpoint)`, refresh cached features under `store.version` and materialize training days in a fresh directory. Other projects keep their existing version.
 
 ## Compiled definitions
 

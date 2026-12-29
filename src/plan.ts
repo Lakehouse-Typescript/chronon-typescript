@@ -1,5 +1,5 @@
 import { check } from './errors.js';
-import { compileExpression, type Expression } from './expression.js';
+import { compileExpression, type Expression, usesUpdatedSql } from './expression.js';
 import {
   Operation,
   type Aggregation,
@@ -596,16 +596,13 @@ function compileJoin(spec: Join, groups: Map<string, GroupPlan>): JoinPlan {
   };
 }
 
-// Source types are known only at ingestion. A computed expression may operate on
-// bigints even if its SQL consists solely of column names and a small literal.
-function usesExpressions(config: Project): boolean {
-  const computed = (sql: string) => !/^(?:\*|[a-zA-Z_]\w*|`(?:``|[^`])+`)$/.test(sql.trim());
+function usesExpression(config: Project, matches: (sql: string) => boolean): boolean {
   const query = (q?: Query) =>
     q &&
-    ((q.timeColumn && computed(q.timeColumn)) ||
-      q.wheres?.some(computed) ||
-      Object.values(q.selects ?? {}).some(computed));
-  const derived = (d: Derivation) => computed(d.expression);
+    ((q.timeColumn && matches(q.timeColumn)) ||
+      q.wheres?.some(matches) ||
+      Object.values(q.selects ?? {}).some(matches));
+  const derived = (d: Derivation) => matches(d.expression);
   return (
     config.groupBys.some(
       (g) => g.derivations?.some(derived) || g.sources.some((s) => query(s.query)),
@@ -691,7 +688,12 @@ export function compile(config: Project): Plan {
     ),
   );
   const partitioned = [...eventIds.values()].some((id) => id.partition !== undefined);
-  const expressions = usesExpressions(config);
+  // Source types are known only at ingestion. Any computed expression may use bigints.
+  const expressions = usesExpression(
+    config,
+    (sql) => !/^(?:\*|[a-zA-Z_]\w*|`(?:``|[^`])+`)$/.test(sql.trim()),
+  );
+  const updatedSql = expressions && usesExpression(config, usesUpdatedSql);
   const version = fingerprint(
     timed || statistics || partitioned || expressions
       ? {
@@ -700,6 +702,7 @@ export function compile(config: Project): Plan {
           ...(statistics && { statistics: 2 }),
           ...(partitioned && { cumulativeEventIds: 2 }),
           ...(expressions && { integerExpressions: 2 }),
+          ...(updatedSql && { sqlExpressions: 2 }),
         }
       : config,
   );

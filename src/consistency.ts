@@ -35,33 +35,43 @@ function index(rows: readonly Row[], keys: readonly string[]) {
   return result;
 }
 
+// Numeric tolerances can print in exponent notation. Compare their decimal
+// spelling and the original feature strings in the same integer units.
+function decimalParts(text: string) {
+  const [mantissa, exponent = '0'] = text.split('e');
+  const [whole, fraction = ''] = mantissa!.split('.');
+  return { coefficient: BigInt(whole! + fraction), scale: fraction.length - Number(exponent) };
+}
+
+function withinDecimal(a: string, b: string, abs: number): boolean {
+  const left = decimalParts(a);
+  const right = decimalParts(b);
+  const limit = decimalParts(String(abs));
+  const scale = Math.max(left.scale, right.scale, limit.scale);
+  const units = (part: typeof left) => part.coefficient * 10n ** BigInt(scale - part.scale);
+  const difference = units(left) - units(right);
+  return (difference < 0n ? -difference : difference) <= units(limit);
+}
+
 function close(a: Value, b: Value, abs: number, rel: number, decimal: boolean): boolean {
   if (a === b) return true;
-  if (typeof a === 'number' && typeof b === 'number')
-    return Math.abs(a - b) <= Math.max(abs, rel * Math.max(Math.abs(a), Math.abs(b)));
+  if (typeof a === 'number' && typeof b === 'number') {
+    const difference = Math.abs(a - b);
+    if (difference <= abs) return true;
+    const scale = Math.max(Math.abs(a), Math.abs(b));
+    // Normalize first when subtraction overflows for opposite signs.
+    return (
+      (Number.isFinite(difference) ? difference / scale : Math.abs(a / scale - b / scale)) <= rel
+    );
+  }
   if (
     decimal &&
     typeof a === 'string' &&
     typeof b === 'string' &&
     /^-?\d+(\.\d+)?$/.test(a) &&
     /^-?\d+(\.\d+)?$/.test(b)
-  ) {
-    const scale = Math.max(a.split('.')[1]?.length ?? 0, b.split('.')[1]?.length ?? 0);
-    const units = (s: string) => {
-      const [whole, fraction = ''] = s.split('.');
-      return BigInt(whole + fraction.padEnd(scale, '0'));
-    };
-    const diff = units(a) - units(b);
-    if (diff === 0n) return true;
-    const magnitude = (diff > 0n ? diff : -diff).toString().padStart(scale + 1, '0');
-    return (
-      Number(
-        magnitude.slice(0, magnitude.length - scale) +
-          '.' +
-          magnitude.slice(magnitude.length - scale),
-      ) <= abs
-    );
-  }
+  )
+    return withinDecimal(a, b, abs);
   if (Array.isArray(a) && Array.isArray(b))
     return a.length === b.length && a.every((v, i) => close(v, b[i], abs, rel, decimal));
   if (isRecord(a) && isRecord(b))

@@ -1,5 +1,5 @@
 import { check, ChrononError } from './errors.js';
-import type { Row, Value } from './types.js';
+import type { Row, Scalar, Value } from './types.js';
 import { compare, isRecord, micros, floorTime, SECOND, read, required, scalar } from './values.js';
 
 export type Expression = (row: Row) => Value;
@@ -39,6 +39,24 @@ function lex(source: string): Token[] {
   }
   tokens.push({ text: '', offset });
   return tokens;
+}
+
+// Match SQL tokens so function names in string literals and quoted columns keep their version.
+export function usesUpdatedSql(source: string): boolean {
+  const tokens = lex(source);
+  return tokens.some(({ text }, i) => {
+    const next = tokens[i + 1]?.text ?? '';
+    return (
+      (next === '(' && /^(round|length)$/i.test(text)) ||
+      (text.toLowerCase() === 'as' && /^(boolean|float)$/i.test(next)) ||
+      (text === '.' && next.startsWith('`'))
+    );
+  });
+}
+
+function identifier(token: string): string {
+  check(/^[a-zA-Z_`]/.test(token), 'INVALID_EXPRESSION', `Unexpected token ${token}`);
+  return token.startsWith('`') ? token.slice(1, -1).replaceAll('``', '`') : token;
 }
 
 function number(value: Value): number {
@@ -140,16 +158,50 @@ function binary(op: string, left: Expression, right: Expression): Expression {
   };
 }
 
+function castFloat(value: Scalar): number | null {
+  if (typeof value !== 'string') {
+    const n = Number(value);
+    if (typeof value !== 'bigint' || Number.isSafeInteger(n) || Math.abs(n) >= 2 ** 128)
+      return finite(Math.fround(n));
+  }
+  const text = String(value).trim();
+  const decimal = /^([+-]?(\d*)(?:\.(\d*))?(?:e([+-]?\d+))?)[fd]?$/i.exec(text);
+  if (!decimal || (!decimal[2] && !decimal[3])) return null;
+  const n = Number(decimal[1]);
+  const rounded = Math.fround(n);
+  if (n === rounded || Math.abs(n) >= 2 ** 128) return finite(rounded);
+
+  // A double conversion can land exactly between two floats. Only then
+  // can digits lost in that conversion change which float is closer.
+  // Use 2^128 as the next value above the largest finite float at overflow.
+  const candidate = Math.min(Math.abs(rounded), 2 ** 128);
+  const neighbor = 2 * Math.abs(n) - candidate;
+  if (Math.fround(neighbor) !== neighbor) return finite(rounded);
+
+  // Every float midpoint is a multiple of 2^-150. Scale by 10^150 to
+  // compare the original decimal with that midpoint using bounded integers.
+  const midpoint = BigInt(Math.abs(n) * 2 ** 150) * 5n ** 150n;
+  const fraction = decimal[3] ?? '';
+  const digits = (decimal[2]! + fraction).replace(/^0+/, '');
+  const point = digits.length - fraction.length + Number(decimal[4] ?? 0) + 150;
+  const units = BigInt(digits.slice(0, point).padEnd(point, '0'));
+  if (units === midpoint && !/[1-9]/.test(digits.slice(point))) return finite(rounded);
+  const closest = units < midpoint ? Math.min(candidate, neighbor) : Math.max(candidate, neighbor);
+  return finite(Math.fround(Math.sign(n) * closest));
+}
+
 function cast(value: Value, type: string): Value {
   if (value === null) return null;
   scalar(value);
   if (type === 'string') return String(value);
-  if (type === 'boolean')
-    return value === true || value === 1 || value === 1n || value === 'true'
-      ? true
-      : value === false || value === 0 || value === 0n || value === 'false'
-        ? false
-        : null;
+  if (type === 'boolean') {
+    if (typeof value === 'boolean') return value;
+    if (typeof value !== 'string') return value !== 0 && value !== 0n;
+    if (/^[\x00-\x20\x7f]*(true|t|yes|y|1)[\x00-\x20\x7f]*$/i.test(value)) return true;
+    if (/^[\x00-\x20\x7f]*(false|f|no|n|0)[\x00-\x20\x7f]*$/i.test(value)) return false;
+    return null;
+  }
+  if (type === 'float') return castFloat(value);
   if (typeof value === 'string' && !value.trim()) return null;
   if (type === 'bigint') {
     if (typeof value === 'number' && !Number.isSafeInteger(value)) return null;
@@ -215,12 +267,11 @@ function call(name: string, args: Expression[]): Expression {
         const v = a(row);
         if (v === null) return null;
         if (name === 'length') {
-          check(
-            typeof v === 'string' || Array.isArray(v),
-            'INVALID_ROW',
-            'length expects a string or array',
-          );
-          return v.length;
+          if (Array.isArray(v)) return v.length;
+          check(typeof v === 'string', 'INVALID_ROW', 'length expects a string or array');
+          let length = 0;
+          for (const _ of v) length++;
+          return length;
         }
         if (name === 'lower' || name === 'upper') {
           check(typeof v === 'string', 'INVALID_ROW', `${name} expects a string`);
@@ -230,7 +281,12 @@ function call(name: string, args: Expression[]): Expression {
           if (name === 'abs') return v < 0n ? -v : v;
           if (name === 'round' || name === 'floor' || name === 'ceil') return v;
         }
-        return finite(Math[name](number(v)));
+        const x = number(v);
+        if (name === 'round') {
+          const magnitude = Math.round(Math.abs(x));
+          return finite(x < 0 && magnitude !== 0 ? -magnitude : magnitude);
+        }
+        return finite(Math[name](x));
       };
     case 'unix_timestamp':
       arity(1);
@@ -358,10 +414,10 @@ export function compileExpression(source: string, allowed?: ReadonlySet<string>)
       check(Number.isFinite(value), 'INVALID_EXPRESSION', `Invalid number ${token}`);
       return () => value;
     }
-    check(/^[a-zA-Z_`]/.test(token), 'INVALID_EXPRESSION', `Unexpected token ${token}`);
+    const name = identifier(token);
     if (accept('(')) {
-      const name = token.toLowerCase();
-      if (name === 'cast') {
+      const functionName = token.toLowerCase();
+      if (functionName === 'cast') {
         const input = parse();
         expect('as');
         const type = take().toLowerCase();
@@ -380,9 +436,8 @@ export function compileExpression(source: string, allowed?: ReadonlySet<string>)
         } while (accept(','));
         expect(')');
       }
-      return call(name, args);
+      return call(functionName, args);
     }
-    const name = token.startsWith('`') ? token.slice(1, -1).replaceAll('``', '`') : token;
     check(!allowed || allowed.has(name), 'INVALID_EXPRESSION', `Unknown column ${name}`);
     return (row) => required(row, name);
   }
@@ -392,7 +447,7 @@ export function compileExpression(source: string, allowed?: ReadonlySet<string>)
       const object = expr;
       let key: Expression;
       if (accept('.')) {
-        const name = take();
+        const name = identifier(take());
         key = () => name;
       } else {
         expect('[');

@@ -62,6 +62,8 @@ export async function checkService(store) {
 
 URL-encode the full name. Both POST endpoints evaluate one instant per batch. Supply `?at=2026-06-05`, epoch milliseconds or a microsecond value suffixed with `us` for historical reads. Each result retains `entityKeys` and has either `status: 'Success'` and `features`, or `status: 'Failure'` and `error`. The default limits are 1,000 requests per batch and 1 MiB per body.
 
+`FeatureClient.fetch` captures the request when you call it. It checks each result against the original keys and position, including duplicate requests, bigint IDs and nested context. A malformed or reordered batch raises `INTEGRATION_ERROR`. Individual lookup failures keep their place in a valid batch.
+
 Use an authenticated gateway for shared deployments. Scope access to historical requests, configuration and metrics. Use `onFetch` for controlled logging and `onError` for internal diagnostics. Select the fields you need before storing customer data.
 
 ## External sources
@@ -69,6 +71,8 @@ Use an authenticated gateway for shared deployments. Scope access to historical 
 Declare `externalParts` on a Join. A part such as `{ source: 'pricing', keys: ['sku'], fields: ['price'], offlineGroupBy: 'prices', offlineMapping: { price: 'amount_last' } }` produces `ext_pricing_price`. Supply the same keys in the historical GroupBy. Backfills and synchronous `fetchJoin` use the configured historical data. An external field with only a live provider starts as null in a backfill and can be supplied by a bootstrap row.
 
 Pass callbacks through `createFeatureServer(store, { providers })` or call `store.onlineReader(joinName, providers)`. Each callback receives the mapped keys, an instant in microseconds and an optional abort signal. It can return a row or a promise for a row. Configure deadlines in service clients. The special source `contextual` takes its fields from the request. The same Join derivations run after these lookups.
+
+Synchronous providers can reuse a working row, including nested objects and arrays. Each lookup captures its values before the next call. For concurrent asynchronous lookups, resolve each promise with its own row. The reader captures that row as soon as it receives it, while other providers can still be running.
 
 ## Training and serving consistency
 
@@ -86,5 +90,7 @@ console.log(report.totals.within_tolerance); // 1
 ```
 
 Each result has a status of `match`, `within_tolerance`, `mismatch`, `missing_online` or `missing_offline`. The report includes both values for changed columns. For numeric inputs, the allowed difference is the larger of the absolute tolerance and the relative tolerance times the larger magnitude. Set a column tolerance to opt decimal strings into absolute comparisons. Null values compare exactly.
+
+Decimal strings keep every digit, including inside arrays and objects. With `tolerances: { spent: 0.01 }`, the values `"100.00"` and `"100.01"` are within tolerance. A value of `"100.0100000000000000001"` compared with `"100.00"` counts as a mismatch.
 
 For the CLI, pass two arrays and a configuration object as JSON files to `chronon compare offline.json served.json options.json`.

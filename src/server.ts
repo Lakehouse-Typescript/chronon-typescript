@@ -2,7 +2,15 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { check, ChrononError, messageOf } from './errors.js';
 import type { FeatureStore } from './store.js';
 import type { ExternalProviders, Row, Timestamp } from './types.js';
-import { isRecord, micros, parse, stringify, validateRow } from './values.js';
+import {
+  canonical,
+  isRecord,
+  micros,
+  parse,
+  snapshotRow,
+  stringify,
+  validateRow,
+} from './values.js';
 
 export type FeatureResponse =
   | { status: 'Success'; entityKeys: Row; features: Row }
@@ -148,6 +156,34 @@ export function createFeatureServer(
   );
 }
 
+function bulkResults(payload: unknown, requested: readonly Row[]): FeatureResponse[] {
+  check(
+    isRecord(payload) &&
+      Array.isArray(payload.results) &&
+      payload.results.length === requested.length,
+    'INTEGRATION_ERROR',
+    'Unexpected bulk response',
+  );
+  for (const [index, item] of payload.results.entries()) {
+    check(
+      isRecord(item) &&
+        isRecord(item.entityKeys) &&
+        ((item.status === 'Success' && isRecord(item.features)) ||
+          (item.status === 'Failure' && typeof item.error === 'string')),
+      'INTEGRATION_ERROR',
+      'Invalid result in bulk response',
+    );
+    validateRow(item.entityKeys);
+    check(
+      canonical(item.entityKeys) === canonical(requested[index]),
+      'INTEGRATION_ERROR',
+      `Unexpected entity keys at result ${index}`,
+    );
+    if (item.status === 'Success') validateRow(item.features);
+  }
+  return payload.results as FeatureResponse[];
+}
+
 export class FeatureClient {
   readonly #base: URL;
   constructor(url: string | URL) {
@@ -163,35 +199,31 @@ export class FeatureClient {
   ): Promise<FeatureResponse[]> {
     const url = new URL(`v1/features/${kind}/${encodeURIComponent(name)}`, this.#base);
     if (options.at !== undefined) url.searchParams.set('at', micros(options.at) + 'us');
+    const requested = keys.map(snapshotRow);
     const response = await fetch(url, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: stringify(keys),
+      body: stringify(requested),
       signal: options.signal,
     });
-    const payload = parse(await response.text());
-    if (!response.ok) {
+    const text = await response.text();
+    try {
+      const payload = parse(text);
+      if (response.ok) return bulkResults(payload, requested);
       const details =
         isRecord(payload) && Array.isArray(payload.errors)
           ? payload.errors.join(', ')
           : response.statusText;
       throw new ChrononError('INTEGRATION_ERROR', `HTTP ${response.status}: ${details}`);
-    }
-    check(
-      isRecord(payload) && Array.isArray(payload.results) && payload.results.length === keys.length,
-      'INTEGRATION_ERROR',
-      'Unexpected bulk response',
-    );
-    for (const item of payload.results) {
-      check(
-        isRecord(item) &&
-          isRecord(item.entityKeys) &&
-          ((item.status === 'Success' && isRecord(item.features)) ||
-            (item.status === 'Failure' && typeof item.error === 'string')),
+    } catch (cause) {
+      if (cause instanceof ChrononError && cause.code === 'INTEGRATION_ERROR') throw cause;
+      throw new ChrononError(
         'INTEGRATION_ERROR',
-        'Invalid result in bulk response',
+        `Invalid feature response (HTTP ${response.status})`,
+        {
+          cause,
+        },
       );
     }
-    return payload.results as FeatureResponse[];
   }
 }
