@@ -47,6 +47,7 @@ export interface GroupPlan {
   spec: GroupBy;
   sources: SourcePlan[];
   outputs: Output[];
+  widestWindow: bigint | undefined;
   projection: Projection;
   accuracy: 'temporal' | 'snapshot';
 }
@@ -421,7 +422,11 @@ function compileGroup(spec: GroupBy): GroupPlan {
     'INVALID_CONFIG',
     `GroupBy ${spec.name} outputs overlap keys`,
   );
-  return { spec, outputs, accuracy, sources, projection: derived };
+  const widestWindow =
+    spec.fields || outputs.some((o) => o.width === undefined)
+      ? undefined
+      : outputs.reduce((size, o) => (o.width! > size ? o.width! : size), 0n);
+  return { spec, outputs, widestWindow, accuracy, sources, projection: derived };
 }
 
 function keyMapping(

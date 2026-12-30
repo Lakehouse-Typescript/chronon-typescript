@@ -109,3 +109,77 @@ test('cumulative sources select one whole published partition with event IDs sco
   assert.equal(store.fetchGroupBy('orders', { user: 1 }, 19).count, 1);
   assert.equal(store.fetchGroupBy('orders', { user: 1 }, 20).v_sum, 10);
 });
+
+test('windowed entities follow the winning revision across station, visibility and time changes', () => {
+  const rides = {
+    name: 'rides',
+    keys: ['station'],
+    accuracy: 'temporal',
+    windowMode: 'sliding',
+    sources: [
+      {
+        kind: 'entities',
+        primaryKey: ['city', 'trip'],
+        snapshotTable: 'base',
+        snapshotTimeColumn: 'recorded',
+        mutationTable: 'edits',
+        mutationTimeColumn: 'recorded',
+        reversalColumn: 'deleted',
+        query: { timeColumn: 'ended', availableAtColumn: 'known', sequenceColumn: 'revision' },
+      },
+    ],
+    aggregations: [
+      { operation: 'count', windows: ['10s', '30s'] },
+      { operation: 'sum', inputColumn: 'fare', windows: ['30s'] },
+    ],
+  };
+  const trip = 9007199254740993n;
+  const row = (station, ended, recorded, fare, extra = {}) => ({
+    station,
+    ended,
+    recorded,
+    known: recorded,
+    fare,
+    trip,
+    city: '東京',
+    revision: 1,
+    deleted: false,
+    ...extra,
+  });
+  const store = new FeatureStore({ groupBys: [rides] });
+  store.ingest('edits', [
+    row('east', 4_000, 15_000, 30, { known: 18_000 }),
+    row('west', 8_000, 8_010, 10),
+    row('west', 9_000, 10_000, 20, { trip: trip - 1n }),
+    row('west', 10_000, 10_000, 40, { city: 'Berlin' }),
+  ]);
+  const at = (s, station, t) => s.fetchGroupBy('rides', { station }, t);
+  const result = (recent, total, cents) => ({
+    count_10s: recent,
+    count_30s: total,
+    fare_sum_30s: cents,
+  });
+  assert.deepEqual(at(store, 'west', 10_000), result(2, 2, 30));
+  assert.deepEqual(at(store, 'west', 17_999), result(3, 3, 70));
+  assert.deepEqual(at(store, 'east', 17_999), result(null, null, null));
+  assert.deepEqual(at(store, 'east', 18_000), result(null, 1, 30));
+  assert.deepEqual(at(store, 'west', 18_000), result(2, 2, 60));
+  // An older event time in a new correction still displaces the prior version.
+  store.ingest('edits', [
+    row('east', -20_000, 19_000, 100),
+    row('west', 9_000, 19_000, 0, { trip: trip - 1n, deleted: true }),
+    row('west', 10_000, 19_000, 70, { city: 'Berlin', revision: 3 }),
+    row('west', 10_000, 19_000, 60, { city: 'Berlin', revision: 2 }),
+  ]);
+  store.ingest('base', [row('east', 17_000, 21_000, 80)]);
+  for (const current of [store, FeatureStore.restore(store.checkpoint())]) {
+    assert.deepEqual(at(current, 'east', 19_000), result(null, null, null));
+    assert.deepEqual(at(current, 'west', 20_000), result(1, 1, 70));
+    assert.deepEqual(at(current, 'west', 20_001), result(null, 1, 70));
+    assert.deepEqual(current.snapshot('rides', 21_000), [{ station: 'east', ...result(1, 1, 80) }]);
+    assert.deepEqual(current.snapshot('rides', 47_000), [
+      { station: 'east', ...result(null, 1, 80) },
+    ]);
+    assert.deepEqual(current.snapshot('rides', 47_001), []);
+  }
+});

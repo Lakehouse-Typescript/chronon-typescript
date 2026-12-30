@@ -49,6 +49,8 @@ const ratings = {
 
 Supply the baseline publication time in `snapshotTimeColumn`, default `ds`. A full baseline supersedes earlier identities. Submit a complete partition in one ingestion batch. Supply upserts with `before: false` and deletions with `before: true`. An update may contain a before and after image at the same change time. The after image wins a sequence tie. The history index resolves versions by change time, then applies the aggregation window to the selected row's event time.
 
+When every aggregation has a finite window, a per-key event-time index limits the search to the widest window. The store checks each candidate against the full revision history of its primary key. A trip moved from one station to another therefore contributes once, at the station known at observation time.
+
 With `timeColumn` omitted, a baseline represents the interval just closed, and a mutation uses its change time. For an existing feature table, use `fields: ['risk', 'credit_limit']` in place of `aggregations`. A null field in the selected vector stays null. `last` as an aggregation selects the most recent present value of its input.
 
 ## Keys, containers and snapshots

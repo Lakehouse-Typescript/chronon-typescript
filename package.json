@@ -71,13 +71,17 @@
     "check:package": "node scripts/check-package.mjs",
     "prepack": "node -e \"require('node:fs').rmSync('dist', {recursive: true, force: true})\" && npm run build",
     "benchmark": "npm run build && node scripts/benchmark.mjs",
-    "check:upstream": "npm run build && node scripts/check-upstream.mjs"
+    "check:upstream": "npm run build && node scripts/check-upstream.mjs",
+    "lint": "node scripts/lint.mjs",
+    "lint:folders": "node scripts/lint.mjs --folders",
+    "lint:code": "oxlint . --disable-nested-config --format unix"
   },
   "dependencies": {
     "datasketches": ">=0.2.0"
   },
   "devDependencies": {
     "@types/node": ">=22",
+    "oxlint": ">=1.95.0",
     "prettier": ">=3.4",
     "typescript": ">=5.9"
   },

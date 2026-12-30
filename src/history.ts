@@ -24,6 +24,7 @@ interface Entry {
 }
 
 interface Revision extends Entry {
+  id: string;
   version: bigint;
   baseline: boolean;
   removed: boolean;
@@ -67,20 +68,20 @@ function addTo<K, V>(map: Map<K, V[]>, key: K, value: V): void {
   else map.set(key, [value]);
 }
 
-class Timeline {
-  readonly entries: Entry[] = [];
+class Timeline<T extends Entry = Entry> {
+  readonly entries: T[] = [];
   readonly index = new RangeIndex();
   private sorted = true;
   delayed = false;
 
-  add(event: Entry): void {
+  add(event: T): void {
     const tail = this.entries.at(-1);
     if (tail && chronological(tail, event) > 0) this.sorted = false;
     if (event.available > event.time) this.delayed = true;
     this.entries.push(event);
   }
 
-  ordered(): Entry[] {
+  ordered(): T[] {
     if (!this.sorted) {
       this.entries.sort(chronological);
       this.index.clear();
@@ -134,6 +135,7 @@ export class History {
   private readonly partitions = new Partitions();
   private readonly identities = new Map<string, Set<string>>();
   private readonly revisions = new Map<string, Revision[]>();
+  private readonly candidates = new Map<string, Timeline<Revision>>();
   private readonly unsorted = new Set<string>();
   readonly keys = new Map<string, Row>();
   latest?: bigint;
@@ -204,6 +206,7 @@ export class History {
       if (entity) {
         const revision: Revision = {
           ...entry,
+          id: id!,
           version: version!,
           baseline,
           removed: !row || key === null,
@@ -212,10 +215,14 @@ export class History {
         const tail = this.revisions.get(id!)?.at(-1);
         if (tail && revisionOrder(tail, revision) > 0) this.unsorted.add(id!);
         addTo(this.revisions, id!, revision);
-        if (key !== null) {
-          const members = this.identities.get(key) ?? new Set();
-          members.add(id!);
-          this.identities.set(key, members);
+        if (key === null) return;
+        const members = this.identities.get(key) ?? new Set();
+        members.add(id!);
+        this.identities.set(key, members);
+        if (this.group.widestWindow !== undefined) {
+          const timeline = this.candidates.get(key) ?? new Timeline<Revision>();
+          timeline.add(revision);
+          this.candidates.set(key, timeline);
         }
       } else if (key !== null) {
         let events = this.events;
@@ -230,6 +237,17 @@ export class History {
     };
   }
 
+  private visible(id: string, at: bigint, baseline: bigint | undefined): Revision | undefined {
+    const revisions = this.revisions.get(id)!;
+    if (this.unsorted.delete(id)) revisions.sort(revisionOrder);
+    for (let i = bound(revisions, (r) => r.version > at) - 1; i >= 0; --i) {
+      const r = revisions[i]!;
+      if (baseline !== undefined && r.version < baseline) break;
+      if (r.available <= at) return r;
+    }
+    return undefined;
+  }
+
   timeline(key: string, at: bigint): Timeline | undefined {
     const spec = this.plan.spec;
     if (spec.kind !== 'entities') {
@@ -237,18 +255,29 @@ export class History {
       const partition = this.partitions.asOf(at);
       return partition === undefined ? undefined : this.cumulative.get(partition)?.get(key);
     }
+    const members = this.identities.get(key);
+    if (!members) return undefined;
     const baseline = this.partitions.asOf(at);
     const result = new Timeline();
-    for (const id of this.identities.get(key) ?? []) {
-      const revisions = this.revisions.get(id)!;
-      if (this.unsorted.delete(id)) revisions.sort(revisionOrder);
-      for (let i = bound(revisions, (r) => r.version > at) - 1; i >= 0; --i) {
-        const r = revisions[i]!;
-        if (baseline !== undefined && r.version < baseline) break;
-        if (r.available > at) continue;
-        if (!r.removed && r.key === key) result.add(r);
-        break;
+    const width = this.group.widestWindow;
+    if (width !== undefined) {
+      const candidates = this.candidates.get(key)!.ordered();
+      const start = windowStart(at, width, this.group.spec.windowMode === 'sliding');
+      const lo = bound(candidates, (r) => r.time >= start);
+      const hi = bound(candidates, (r) => r.time >= at);
+      // A later correction can move an event outside the window or into a different group.
+      if (hi - lo < members.size) {
+        for (let i = lo; i < hi; ++i) {
+          const r = candidates[i]!;
+          if (r.available <= at && this.visible(r.id, at, baseline) === r) result.add(r);
+        }
+        return result;
       }
+    }
+    // For broad windows and frequently edited entities, resolve each identity only once.
+    for (const id of members) {
+      const r = this.visible(id, at, baseline);
+      if (r && !r.removed && r.key === key) result.add(r);
     }
     return result;
   }
@@ -323,9 +352,7 @@ export function evaluate(
     return group.projection.apply(values);
   }
   if (requireVisible) {
-    const widest = group.outputs.some((o) => o.width === undefined)
-      ? undefined
-      : group.outputs.reduce((size, o) => (o.width! > size ? o.width! : size), 0n);
+    const widest = group.widestWindow;
     const start =
       widest === undefined
         ? undefined
