@@ -1,11 +1,14 @@
 import { FeatureStore, type Project } from 'chronon-typescript';
 import {
   appendTrainingSet,
+  bindXGBoost,
   flinkSink,
   ingestIceberg,
   logTrainingSet,
   pollKafka,
   RedisFeatures,
+  xgboostReader,
+  xgboostColumns,
   xgboostRows,
 } from 'chronon-typescript/integrations';
 import type { LocalTable } from '../../../iceberg-typescript/dist/entrypoints/table.js';
@@ -31,7 +34,11 @@ await pollKafka(store, 'orders', kafka, async (state) => {
   FeatureStore.restore(state);
 });
 new StreamExecutionEnvironment().fromElements({ id: 1, ts: 0 }).sinkTo(flinkSink(store, 'events'));
-new XGBClassifier().fit(
+const model = new XGBClassifier();
+model.fit(
   xgboostRows(data),
   data.rows.map((r) => Number(r.y)),
 );
+bindXGBoost(model.booster, data);
+model.predict(xgboostReader(store, model.booster).columns([{ keys: { user: 1 }, at: 20 }]));
+model.predict(xgboostColumns(data));

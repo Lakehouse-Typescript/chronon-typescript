@@ -9,11 +9,14 @@ import test from 'node:test';
 import { FeatureStore } from 'chronon-typescript';
 import {
   appendTrainingSet,
+  bindXGBoost,
   flinkSink,
   ingestIceberg,
   logTrainingSet,
   pollKafka,
   RedisFeatures,
+  xgboostReader,
+  xgboostColumns,
   xgboostRows,
 } from 'chronon-typescript/integrations';
 
@@ -149,9 +152,16 @@ test('XGBoost trains on the feature columns and predicts from online values', as
     rows,
     data.rows.map((r) => r.y),
   );
+  bindXGBoost(model.booster, data);
   const store = new FeatureStore(config, { orders });
-  const online = [1, 8].map((user) => store.fetchJoin('score', { user }, 20));
-  assert.deepEqual(Array.from(model.predict(xgboostRows({ ...data, rows: online }))), [0, 1]);
+  const requests = [1, 8].map((user) => ({ keys: { user }, at: 20 }));
+  assert.deepEqual(model.predict(xgboostColumns(data)), model.predict(rows));
+  for (const format of ['json', 'ubj']) {
+    const loaded = XGBClassifier.load(model.save(format));
+    const reader = xgboostReader(store, loaded.booster);
+    assert.equal(reader.digest, data.digest);
+    assert.deepEqual(loaded.predict(reader.columns(requests)), [0, 1]);
+  }
 });
 
 test('MLflow records the training digest and row count on an isolated SQLite run', async (t) => {
