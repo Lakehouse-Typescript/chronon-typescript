@@ -13,7 +13,13 @@ import { FeatureStore } from './store.js';
 import type { Project, Row, Tables } from './types.js';
 import { isRecord, parse, stringify, validateRow } from './values.js';
 
-const help = `Usage: chronon <command> [arguments] [options]
+const invokedName = process.argv[1]?.split(/[\\/]/).pop();
+const cliName =
+  invokedName === 'chronon-ts' || invokedName === 'chronon-typescript'
+    ? invokedName
+    : 'chronon';
+
+const help = `Usage: ${cliName} <command> [arguments] [options]
 
   import FILE                              Convert compiled Chronon JSON
   analyze PROJECT                          Print version, keys and feature names
@@ -43,7 +49,7 @@ PROJECT accepts a definition file or a saved checkpoint.
       --version         Print the package version
 
 Example:
-  chronon validate project.json --data tables.json`;
+  ${cliName} validate project.json --data tables.json`;
 
 async function json(path: string) {
   return parse(await readFile(path, 'utf8'));
@@ -101,7 +107,7 @@ async function main() {
   check(
     path && args.length === counts.get(command),
     'INVALID_REQUEST',
-    `Invalid command or argument count. Run chronon --help`,
+    `Invalid command or argument count. Run ${cliName} --help`,
   );
   const output = async (text: string) => {
     if (flags.output) await writeAtomic(flags.output, text + '\n', { replace: flags.replace });
@@ -199,7 +205,7 @@ function fail(error: unknown) {
   if (error instanceof Error && 'code' in error && error.code === 'ERR_PARSE_ARGS_UNKNOWN_OPTION') {
     error.message =
       error.message.split('. To specify a positional argument')[0] +
-      '\nRun chronon --help for usage.';
+      `\nRun ${cliName} --help for usage.`;
   }
   console.error((error instanceof ChrononError ? error.code + ': ' : '') + messageOf(error));
   process.exitCode = 1;
