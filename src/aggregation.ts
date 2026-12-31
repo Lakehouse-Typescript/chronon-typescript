@@ -119,7 +119,7 @@ function putRanked(values: Value[], value: Scalar, k: number, descending: boolea
 }
 
 /** One ordered stream of non-null values. Higher moments use the one-pass central moment recurrence. */
-class Reducer {
+export class Reducer {
   private readonly spec: Aggregation;
   private n = 0;
   private origin = 0;
@@ -429,79 +429,4 @@ export function aggregate(output: Output, rows: Iterable<Row>): Value {
   return groups.size
     ? Object.fromEntries([...groups].map(([key, value]) => [key, value.result()]))
     : null;
-}
-
-const cacheable = new Set(['sum', 'count', 'average', 'variance', 'min', 'max', 'first', 'last']);
-const block = 64;
-
-/** Lazily aggregate aligned power-of-two ranges. Appends retain every complete range. */
-export class RangeIndex {
-  private readonly summaries = new Map<string, Map<number, Map<number, Reducer | null>>>();
-
-  clear(): void {
-    this.summaries.clear();
-  }
-
-  aggregate(
-    output: Output,
-    entries: readonly { row: Row }[],
-    lo: number,
-    hi: number,
-  ): Value | undefined {
-    const { agg, bucket } = output;
-    const column = agg.inputColumn;
-    if (!column || bucket || agg.elementWise || !cacheable.has(agg.operation)) return undefined;
-    const id = agg.operation + ':' + column;
-    const levels = this.summaries.get(id) ?? new Map<number, Map<number, Reducer | null>>();
-    this.summaries.set(id, levels);
-
-    const feed = (acc: Reducer, from: number, to: number): boolean => {
-      for (let i = from; i < to; i++) {
-        const value = entries[i]!.row[column]!;
-        if (
-          value !== null &&
-          typeof value === 'object' &&
-          agg.operation !== 'first' &&
-          agg.operation !== 'last'
-        )
-          return false;
-        acc.add(value);
-      }
-      return true;
-    };
-    const get = (start: number, length: number): Reducer | null => {
-      const nodes = levels.get(length) ?? new Map<number, Reducer | null>();
-      levels.set(length, nodes);
-      const cached = nodes.get(start);
-      if (cached !== undefined) return cached;
-      const result = new Reducer(agg);
-      let valid = true;
-      if (length === block) valid = feed(result, start, start + length);
-      else {
-        const half = length / 2;
-        const left = get(start, half),
-          right = get(start + half, half);
-        if (left && right) {
-          result.merge(left);
-          result.merge(right);
-        } else valid = false;
-      }
-      nodes.set(start, valid ? result : null);
-      return valid ? result : null;
-    };
-    const acc = new Reducer(agg);
-    const aligned = Math.min(hi, Math.ceil(lo / block) * block);
-    if (!feed(acc, lo, aligned)) return undefined;
-    let start = aligned;
-    while (start + block <= hi) {
-      let size = block;
-      while (start % (2 * size) === 0 && start + 2 * size <= hi) size *= 2;
-      const summary = get(start, size);
-      if (!summary) return undefined;
-      acc.merge(summary);
-      start += size;
-    }
-    if (!feed(acc, start, hi)) return undefined;
-    return acc.result();
-  }
 }

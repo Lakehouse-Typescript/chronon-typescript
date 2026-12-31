@@ -1,6 +1,7 @@
-import { aggregate, RangeIndex, validateInput } from './aggregation.js';
+import { aggregate, validateInput } from './aggregation.js';
 import { check } from './errors.js';
 import { inPartition, type GroupPlan, type SourcePlan } from './plan.js';
+import { RangeIndex } from './ranges.js';
 import type { Features, Row } from './types.js';
 import {
   DAY,
@@ -70,7 +71,7 @@ function addTo<K, V>(map: Map<K, V[]>, key: K, value: V): void {
 
 class Timeline<T extends Entry = Entry> {
   readonly entries: T[] = [];
-  readonly index = new RangeIndex();
+  readonly index = new RangeIndex(this.entries);
   private sorted = true;
   delayed = false;
 
@@ -365,26 +366,26 @@ export function evaluate(
       output.width === undefined
         ? undefined
         : windowStart(at, output.width, group.spec.windowMode === 'sliding');
-    if (!output.agg.inputColumn && !output.bucket && timelines.every((t) => !t.delayed)) {
+    if (!output.agg.inputColumn && !output.bucket) {
       let count = 0;
       for (const series of timelines) {
         const list = series.ordered();
-        count +=
-          bound(list, (e) => e.time >= at) -
-          (start === undefined ? 0 : bound(list, (e) => e.time >= start));
+        const lo = start === undefined ? 0 : bound(list, (e) => e.time >= start);
+        const hi = bound(list, (e) => e.time >= at);
+        count += series.index.count(lo, hi, series.delayed ? at : undefined);
       }
       features[output.name] = count || null;
       continue;
     }
     const single = timelines.length === 1 ? timelines[0] : undefined;
-    if (single && !single.delayed) {
+    if (single) {
       const list = single.ordered();
       const lo = start === undefined ? 0 : bound(list, (e) => e.time >= start);
       const result = single.index.aggregate(
         output,
-        list,
         lo,
         bound(list, (e) => e.time >= at),
+        single.delayed ? at : undefined,
       );
       if (result !== undefined) {
         features[output.name] = result;

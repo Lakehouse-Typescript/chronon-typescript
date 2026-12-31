@@ -66,6 +66,12 @@ URL-encode the full name. Both POST endpoints evaluate one instant per batch. Su
 
 Use an authenticated gateway for shared deployments. Scope access to historical requests, configuration and metrics. Use `onFetch` for controlled logging and `onError` for internal diagnostics. Select the fields you need before storing customer data.
 
+### Benchmark delayed events
+
+Run `npm run benchmark -- 20000 500 20` to measure 500 lookups over 20,000 events with a 20 ms publication delay. Set the last argument to `0` for the same visible rows without a delay. The benchmark checks all six feature values and reports median and p95 lookup times.
+
+The first lookup builds summaries for the requested range. Later lookups can reuse fully published blocks and skip unpublished ones. If a block contains both, the store checks individual publication times. Delayed floating-point sums and variance keep their original evaluation order so rounding stays consistent.
+
 ## External sources
 
 Declare `externalParts` on a Join. A part such as `{ source: 'pricing', keys: ['sku'], fields: ['price'], offlineGroupBy: 'prices', offlineMapping: { price: 'amount_last' } }` produces `ext_pricing_price`. Supply the same keys in the historical GroupBy. Backfills and synchronous `fetchJoin` use the configured historical data. An external field with only a live provider starts as null in a backfill and can be supplied by a bootstrap row.
