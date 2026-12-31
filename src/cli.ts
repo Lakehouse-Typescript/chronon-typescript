@@ -15,9 +15,7 @@ import { isRecord, parse, stringify, validateRow } from './values.js';
 
 const invokedName = process.argv[1]?.split(/[\\/]/).pop();
 const cliName =
-  invokedName === 'chronon-ts' || invokedName === 'chronon-typescript'
-    ? invokedName
-    : 'chronon';
+  invokedName === 'chronon-ts' || invokedName === 'chronon-typescript' ? invokedName : 'chronon';
 
 const help = `Usage: ${cliName} <command> [arguments] [options]
 

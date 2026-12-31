@@ -44,7 +44,8 @@ try {
   const manifest = JSON.parse(await readFile(join(pkg, 'package.json'), 'utf8'));
   for (const bin of Object.keys(manifest.bin)) {
     const help = run(join(directory, 'node_modules/.bin', bin), ['--help']);
-    assert.match(help, /chronon <command>/);
+    assert.ok(help.startsWith(`Usage: ${bin} <command> `), help);
+    assert.ok(help.includes(`  ${bin} validate project.json --data tables.json`), help);
   }
   run(process.execPath, [
     '--input-type=module',
