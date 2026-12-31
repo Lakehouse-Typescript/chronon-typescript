@@ -20,9 +20,13 @@ Choose an `inputColumn` for each aggregation. Omitting it for `count` counts row
 | `approx_percentile` | KLL quantiles in requested order | `percentiles` defaults to `[0.5]`, `k` ranges from 8 to 65535, default 128 |
 | `approx_histogram_k` | Up to k frequent items and their estimated counts | `k` defaults to 8 |
 
-Average combines exact totals across cached ranges and rounds the final result to a JavaScript number. Variance, skew and kurtosis track differences from a local reference value. For readings of `1e16`, `1e16 + 2`, `1e16 + 4` and `1e16 + 6`, the population variance is `5`, skew is `0` and excess kurtosis is approximately `-1.36`.
+For number inputs, `sum` and `average` combine exact totals across cached ranges and round once at the end. For example, `[1e40, 1, 1e16, -1e40, -1e16]` sums to `1`. A partial sum can exceed `Number.MAX_VALUE` and later cancel. If the final sum rounds to infinity, the lookup raises `INVALID_ROW`.
 
-Projects using these four operations receive a new feature version. When upgrading, restore your source checkpoint with `FeatureStore.restore(checkpoint)`, refresh cached features using `store.version` and write daily backfills to a fresh directory.
+Projects with `sum` receive a new feature version. Restore your source checkpoint with `FeatureStore.restore(checkpoint)`, refresh cached features under `store.version` and materialize training days in a fresh directory.
+
+Variance, skew and kurtosis track differences from a local reference value. For readings of `1e16`, `1e16 + 2`, `1e16 + 4` and `1e16 + 6`, the population variance is `5`, skew is `0` and excess kurtosis is approximately `-1.36`.
+
+The earlier update to `average`, `variance`, `skew` and `kurtosis` uses a separate feature version. Follow the same upgrade steps if you are upgrading from before that change.
 
 The approximate operations use [DataSketches](https://github.com/Lakehouse-Typescript/datasketches). The percentile sketch uses a fixed seed for repeatable reads. Statistical estimates can vary between runtimes. For feature parity checks, choose tolerances appropriate to the estimator and dataset.
 

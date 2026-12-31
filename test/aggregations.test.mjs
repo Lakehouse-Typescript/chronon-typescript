@@ -112,6 +112,30 @@ test('average rounds once after cancellation, including across cached blocks', (
   }
 });
 
+test('sum rounds once after cancellation and rejects only a non-finite final total', () => {
+  const sum = [{ operation: 'sum', inputColumn: 'v' }];
+  const max = Number.MAX_VALUE;
+  const min = Number.MIN_VALUE;
+  for (const [values, expected] of [
+    [[1e40, 1, 1e16, -1e40, -1e16], 1],
+    [[0.1, 0.2, -0.3], 2 ** -55],
+    [[max, max, min, -max, -max], min],
+    [[max, 2 ** 970, -min], max],
+    [[1, 2 ** -53], 1],
+    [[1, 2 ** -53, min], 1 + Number.EPSILON],
+    [[-1, -(2 ** -53), -min], -1 - Number.EPSILON],
+    [[Number.MAX_SAFE_INTEGER, 2, -Number.MAX_SAFE_INTEGER], 2],
+    [[Number.MAX_SAFE_INTEGER, 2, 0n], 9007199254740993n],
+  ]) {
+    assert.equal(run(sum, values).v_sum, expected);
+    assert.equal(run(sum, values.toReversed()).v_sum, expected);
+  }
+  for (const sign of [-1, 1]) {
+    assert.throws(() => run(sum, [sign * max, sign * max]), { code: 'INVALID_ROW' });
+    assert.throws(() => run(sum, [sign * max, sign * 2 ** 970]), { code: 'INVALID_ROW' });
+  }
+});
+
 test('vectors, lists, maps, booleans, bigint and sparse buckets', () => {
   const sum = { inputColumn: 'v', operation: 'sum' };
   const avg = { inputColumn: 'v', operation: 'average', elementWise: true };

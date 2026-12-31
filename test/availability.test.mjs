@@ -137,7 +137,7 @@ test('daily materialization separates earlier timed results and still restores s
   const old = {
     format: 1,
     source: fingerprint(checkpoint),
-    version: fingerprint(project),
+    version: fingerprint({ config: project, exactSums: 2 }),
     join: 'checkout',
     labelDate: null,
   };
@@ -152,5 +152,5 @@ test('daily materialization separates earlier timed results and still restores s
     groupBys: [sales],
     joins: [{ ...checkout, bootstrapParts: [{ table: 'logged', keyColumns: ['request'] }] }],
   };
-  assert.equal(new FeatureStore(untimed).version, fingerprint(untimed));
+  assert.equal(new FeatureStore(untimed).version, fingerprint({ config: untimed, exactSums: 2 }));
 });

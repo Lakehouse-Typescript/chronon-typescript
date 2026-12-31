@@ -73,6 +73,27 @@ test('cached ranges match direct calculations through out-of-order inserts, grow
   verify(FeatureStore.restore(store.checkpoint()), 4107);
 });
 
+test('completing a cached block with zero preserves a finite sum across overflow and restore', () => {
+  const group = {
+    name: 'g',
+    keys: ['id'],
+    sources: [{ table: 'rows', topic: 'r' }],
+    aggregations: [{ operation: 'sum', inputColumn: 'v' }],
+  };
+  const rows = Array.from({ length: 127 }, (_, ts) => ({ id: 1, ts, v: 0 }));
+  rows[0].v = -Number.MAX_VALUE;
+  rows[64].v = rows[65].v = Number.MAX_VALUE;
+  const store = new FeatureStore({ groupBys: [group] }, { rows });
+  const sum = (target, at) => target.fetchGroupBy('g', { id: 1 }, at).v_sum;
+  assert.equal(sum(store, 127), Number.MAX_VALUE);
+  store.ingest('rows', [{ id: 1, ts: 127, v: 0 }]);
+  for (const target of [store, FeatureStore.restore(store.checkpoint())]) {
+    assert.equal(sum(target, 128), Number.MAX_VALUE);
+    assert.equal(sum(target, 65), 0);
+    assert.equal(sum(target, 128), Number.MAX_VALUE);
+  }
+});
+
 test('shifted statistics agree across cached blocks, partial windows, late rows and restore', () => {
   const origin = 1e16;
   const aggregations = ['average', 'variance', 'skew', 'kurtosis'].map((operation) => ({
@@ -126,7 +147,7 @@ test('shifted statistics agree across cached blocks, partial windows, late rows 
 });
 
 test('only affected projects get a new statistics version when restoring source checkpoints', () => {
-  for (const operation of ['sum', 'average', 'variance', 'skew', 'kurtosis']) {
+  for (const operation of ['min', 'average', 'variance', 'skew', 'kurtosis']) {
     const group = {
       name: 'stats',
       keys: ['id'],
@@ -150,14 +171,36 @@ test('only affected projects get a new statistics version when restoring source 
         restored.fetchGroupBy('stats', { id: 1 }, 1),
         store.fetchGroupBy('stats', { id: 1 }, 1),
       );
-      if (operation === 'sum') assert.equal(version, previous);
-      else {
+      if (operation === 'min') {
+        assert.equal(version, previous);
+      } else {
         assert.notEqual(version, previous);
         assert.throws(() => FeatureStore.restore(checkpoint, previous), {
           code: 'INVALID_CHECKPOINT',
         });
       }
     }
+  }
+});
+
+test('sum refreshes the feature version even alongside an existing statistics version', () => {
+  for (const stats of [false, true]) {
+    const group = {
+      name: 'g',
+      keys: ['id'],
+      sources: [{ table: 'rows', topic: 'r' }],
+      aggregations: [{ operation: 'sum', inputColumn: 'v' }],
+    };
+    if (stats) {
+      group.aggregations.push({ operation: 'average', inputColumn: 'v' });
+    }
+    const config = { groupBys: [group] };
+    const previous = fingerprint(stats ? { config, statistics: 2 } : config);
+    const store = new FeatureStore(config, { rows: [{ id: 1, ts: 0, v: 1.5 }] });
+    const checkpoint = store.checkpoint();
+    assert.throws(() => FeatureStore.restore(checkpoint, previous), { code: 'INVALID_CHECKPOINT' });
+    const restored = FeatureStore.restore(checkpoint, analyze(config).version);
+    assert.equal(restored.fetchGroupBy('g', { id: 1 }, 1).v_sum, 1.5);
   }
 });
 

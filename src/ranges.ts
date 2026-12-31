@@ -185,12 +185,11 @@ export class RangeIndex {
     if (!column || bucket || agg.elementWise || !cacheable.has(agg.operation)) {
       return undefined;
     }
-    // Preserve the sequential rounding of delayed variance and floating-point sums.
+    // Delayed variance still depends on sequential rounding.
     if (at !== undefined && agg.operation === 'variance') {
       return undefined;
     }
-    const integerSum = at !== undefined && agg.operation === 'sum';
-    const id = (integerSum ? 'integerSum' : agg.operation) + ':' + column;
+    const id = agg.operation + ':' + column;
     const add: Add = (acc, row) => {
       const value = row[column]!;
       if (
@@ -199,9 +198,6 @@ export class RangeIndex {
         agg.operation !== 'first' &&
         agg.operation !== 'last'
       ) {
-        return false;
-      }
-      if (integerSum && typeof value === 'number' && !Number.isSafeInteger(value)) {
         return false;
       }
       acc.add(value);

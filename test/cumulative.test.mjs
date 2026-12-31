@@ -83,9 +83,12 @@ test('legacy checkpoints collapse equivalent publications and surface conflictin
   assert.deepEqual(parse(store.checkpoint()).tables.orders, [first]);
   assert.deepEqual(totals(store, 1000), { count: 1, amount_sum: 19 });
   assert.throws(() => FeatureStore.restore(legacy({ ...iso, amount: 30 })), { code: 'CONFLICT' });
-  assert.throws(() => FeatureStore.restore(legacy(iso), fingerprint(project)), {
-    code: 'INVALID_CHECKPOINT',
-  });
+  assert.throws(
+    () => FeatureStore.restore(legacy(iso), fingerprint({ config: project, exactSums: 2 })),
+    {
+      code: 'INVALID_CHECKPOINT',
+    },
+  );
 });
 
 test('shared tables agree on partition semantics and preserve scalar event ID types', () => {
@@ -112,9 +115,9 @@ test('shared tables agree on partition semantics and preserve scalar event ID ty
 });
 
 test('only cumulative sources with an event ID require a new feature version', () => {
-  assert.notEqual(analyze(project).version, fingerprint(project));
+  assert.notEqual(analyze(project).version, fingerprint({ config: project, exactSums: 2 }));
   for (const change of [{ eventId: undefined }, { cumulative: false }]) {
     const config = { groupBys: [{ ...sales, sources: [{ ...source, ...change }] }] };
-    assert.equal(analyze(config).version, fingerprint(config));
+    assert.equal(analyze(config).version, fingerprint({ config, exactSums: 2 }));
   }
 });

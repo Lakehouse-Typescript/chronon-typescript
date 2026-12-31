@@ -57,14 +57,15 @@ function finite(value: number): number {
   return value;
 }
 
-// Every finite double is an integer multiple of 2^-1074. Keep ordinary integer
-// totals on the fast path, promoting to these units before losing any bits.
+// Every finite double is an integer multiple of 2^-1074. Promote to these
+// units only when the exact total no longer fits in a double.
 const double = new DataView(new ArrayBuffer(8));
 const implicitBit = 1n << 52n;
+const unitShift = 1074n;
 
-function meanUnits(value: number | bigint): bigint {
+function binaryUnits(value: number | bigint): bigint {
   if (typeof value === 'bigint') return value;
-  if (Number.isSafeInteger(value)) return BigInt(value) << 1074n;
+  if (Number.isSafeInteger(value)) return BigInt(value) << unitShift;
   double.setFloat64(0, Math.abs(value));
   const bits = double.getBigUint64(0);
   const exponent = bits >> 52n;
@@ -73,15 +74,19 @@ function meanUnits(value: number | bigint): bigint {
   return value < 0 ? -units : units;
 }
 
-function addMeanTotals(left: number | bigint, right: number | bigint): number | bigint {
-  if (typeof left === 'number' && typeof right === 'number' && Number.isSafeInteger(right)) {
+function addTotals(left: number | bigint, right: number | bigint): number | bigint {
+  if (typeof left === 'number' && typeof right === 'number') {
     const sum = left + right;
-    if (Number.isSafeInteger(sum)) return sum;
+    // FastTwoSum: subtracting the larger operand recovers the smaller one
+    // exactly when no bits were lost. Overflow also fails this check.
+    if (Math.abs(left) >= Math.abs(right) ? sum - left === right : sum - right === left) {
+      return sum;
+    }
   }
-  return meanUnits(left) + meanUnits(right);
+  return binaryUnits(left) + binaryUnits(right);
 }
 
-function average(total: number | bigint, n: number): number {
+function roundedQuotient(total: number | bigint, n: number): number {
   if (typeof total === 'number') return total / n;
   const magnitude = total < 0n ? -total : total;
   const count = BigInt(n);
@@ -94,7 +99,7 @@ function average(total: number | bigint, n: number): number {
   const twiceRemainder = (magnitude - significand * divisor) * 2n;
   if (twiceRemainder > divisor || (twiceRemainder === divisor && significand % 2n === 1n))
     significand++;
-  const result = Number(significand) * 2 ** (Number(shift) - 1074);
+  const result = Number(significand) * 2 ** Number(shift - unitShift);
   return total < 0n ? -result : result;
 }
 
@@ -128,7 +133,8 @@ export class Reducer {
   private m3 = 0;
   private m4 = 0;
   private total: number | bigint = 0;
-  private correction = 0;
+  // Explicit bigint inputs are whole integers. Keep them separate from scaled binary units.
+  private bigintSum?: bigint;
   private integerOnly = true;
   private single: Value = null;
   private readonly many: Value[] = [];
@@ -177,10 +183,10 @@ export class Reducer {
         putRanked(this.many, value, k, op === 'top_k');
         break;
       case 'sum':
-        this.addTotal(value, typeof value === 'bigint' || Number.isSafeInteger(value));
+        this.addSum(value);
         break;
       case 'average':
-        this.total = addMeanTotals(this.total, numeric(value));
+        this.total = addTotals(this.total, numeric(value));
         break;
       case 'variance':
       case 'skew':
@@ -238,25 +244,23 @@ export class Reducer {
     }
   }
 
-  private addTotal(value: Scalar, integerOnly: boolean): void {
-    if (typeof this.total === 'bigint' && typeof value === 'bigint') {
-      this.total += value;
+  private addSum(value: Scalar): void {
+    if (typeof value === 'bigint') {
+      this.bigintSum = (this.bigintSum ?? 0n) + value;
       return;
     }
-    this.integerOnly &&= integerOnly;
-    if (typeof this.total === 'bigint' || typeof value === 'bigint') {
-      check(this.integerOnly, 'INVALID_ROW', 'Combine bigint sums with safe integers');
-      // Preserve both parts of a numeric subtotal when a later row (or a
-      // cached block) introduces a bigint, e.g. coalesce(amount, 0).
-      this.total = BigInt(this.total) + BigInt(this.correction) + BigInt(value);
-      this.correction = 0;
-    } else {
-      const x = typeof value === 'boolean' ? Number(value) : numeric(value);
-      const next = finite(this.total + x);
-      this.correction +=
-        Math.abs(this.total) >= Math.abs(x) ? this.total - next + x : x - next + this.total;
-      this.total = next;
+    this.integerOnly &&= Number.isSafeInteger(value);
+    const x = typeof value === 'boolean' ? Number(value) : numeric(value);
+    this.total = addTotals(this.total, x);
+  }
+
+  private sumResult(): number | bigint {
+    if (this.bigintSum === undefined) {
+      return finite(roundedQuotient(this.total, 1));
     }
+    check(this.integerOnly, 'INVALID_ROW', 'Combine bigint sums with safe integers');
+    const integers = typeof this.total === 'number' ? BigInt(this.total) : this.total >> unitShift;
+    return this.bigintSum + integers;
   }
 
   // Cached ranges are immutable. Only the result accumulator changes on merge.
@@ -265,11 +269,14 @@ export class Reducer {
     const n = this.n + right.n;
     switch (this.spec.operation) {
       case 'sum':
-        this.addTotal(right.total, right.integerOnly);
-        if (right.correction) this.addTotal(right.correction, right.integerOnly);
+        this.integerOnly &&= right.integerOnly;
+        if (right.bigintSum !== undefined) {
+          this.bigintSum = (this.bigintSum ?? 0n) + right.bigintSum;
+        }
+        this.total = addTotals(this.total, right.total);
         break;
       case 'average':
-        this.total = addMeanTotals(this.total, right.total);
+        this.total = addTotals(this.total, right.total);
         break;
       case 'variance': {
         if (!this.n) {
@@ -313,7 +320,7 @@ export class Reducer {
       case 'count':
         return this.n;
       case 'sum':
-        return typeof this.total === 'number' ? finite(this.total + this.correction) : this.total;
+        return this.sumResult();
       case 'min':
       case 'max':
       case 'last':
@@ -326,7 +333,7 @@ export class Reducer {
       case 'last_k':
         return this.many.map((_, i) => this.many[(this.n - 1 - i) % this.many.length]!);
       case 'average':
-        return average(this.total, this.n);
+        return roundedQuotient(this.total, this.n);
       case 'variance':
         return finite(this.m2 / this.n);
       case 'skew':

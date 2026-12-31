@@ -108,7 +108,7 @@ test('row counts combine delayed and punctual sources at the exact publication i
   assert.deepEqual([1001, 1000, 999, 998, 0, 2001].map(count), [257, 258, 257, 1, null, null]);
 });
 
-test('delayed floating sums keep sequential cancellation and hidden inputs stay unevaluated', () => {
+test('delayed floating sums preserve cancellation and hidden inputs stay unevaluated', () => {
   const spec = { ...group, aggregations: [{ operation: 'sum', inputColumn: 'v' }] };
   const events = Array.from({ length: 256 }, (_, ts) => ({ id: 1, ts, seen: ts + 1, v: 0 }));
   // The second block alone would overflow, but the complete sum is finite.
@@ -126,7 +126,7 @@ test('delayed floating sums keep sequential cancellation and hidden inputs stay 
   assert.equal(fetch(300), 255n);
 });
 
-test('warm reads skip whole visible and hidden blocks and inspect only mixed blocks', () => {
+test('warm floating sums skip whole visible and hidden blocks and inspect only mixed blocks', () => {
   let times = 0;
   let values = 0;
   const entries = Array.from({ length: 4096 }, (_, i) => ({
@@ -137,20 +137,20 @@ test('warm reads skip whole visible and hidden blocks and inspect only mixed blo
     row: {
       get v() {
         values++;
-        return 1;
+        return 0.5;
       },
     },
   }));
   const index = new RangeIndex(entries);
   const output = { agg: { operation: 'sum', inputColumn: 'v' } };
   const sum = (at) => index.aggregate(output, 0, entries.length, at);
-  assert.equal(sum(9000n), 4096);
+  assert.equal(sum(9000n), 2048);
   times = values = 0;
   assert.equal(sum(4999n), null);
-  assert.equal(sum(9000n), 4096);
+  assert.equal(sum(9000n), 2048);
   assert.equal(times, 0);
   assert.equal(values, 0);
-  assert.equal(sum(5000n), 2047);
+  assert.equal(sum(5000n), 1023.5);
   assert.equal(times, 64);
   assert.equal(values, 63);
   times = 0;

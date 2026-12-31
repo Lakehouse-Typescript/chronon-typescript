@@ -687,6 +687,9 @@ export function compile(config: Project): Plan {
     visited.add(group);
   }
   for (const group of groups.values()) visit(group);
+  const sums = [...groups.values()].some((group) =>
+    group.outputs.some(({ agg }) => agg.operation === 'sum'),
+  );
   const statistics = [...groups.values()].some((group) =>
     group.outputs.some(({ agg }) =>
       ['average', 'variance', 'skew', 'kurtosis'].includes(agg.operation),
@@ -699,18 +702,15 @@ export function compile(config: Project): Plan {
     (sql) => !/^(?:\*|[a-zA-Z_]\w*|`(?:``|[^`])+`)$/.test(sql.trim()),
   );
   const updatedSql = expressions && usesExpression(config, usesUpdatedSql);
-  const version = fingerprint(
-    timed || statistics || partitioned || expressions
-      ? {
-          config,
-          ...(timed && { joinVisibility: 2 }),
-          ...(statistics && { statistics: 2 }),
-          ...(partitioned && { cumulativeEventIds: 2 }),
-          ...(expressions && { integerExpressions: 2 }),
-          ...(updatedSql && { sqlExpressions: 2 }),
-        }
-      : config,
-  );
+  const semantics = {
+    ...(timed && { joinVisibility: 2 }),
+    ...(sums && { exactSums: 2 }),
+    ...(statistics && { statistics: 2 }),
+    ...(partitioned && { cumulativeEventIds: 2 }),
+    ...(expressions && { integerExpressions: 2 }),
+    ...(updatedSql && { sqlExpressions: 2 }),
+  };
+  const version = fingerprint(Object.keys(semantics).length ? { config, ...semantics } : config);
   return { config, groups, joins, tables, eventIds, version };
 }
 

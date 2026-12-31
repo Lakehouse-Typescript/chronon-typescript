@@ -70,7 +70,7 @@ Use an authenticated gateway for shared deployments. Scope access to historical 
 
 Run `npm run benchmark -- 20000 500 20` to measure 500 lookups over 20,000 events with a 20 ms publication delay. Set the last argument to `0` for the same visible rows without a delay. The benchmark checks all six feature values and reports median and p95 lookup times.
 
-The first lookup builds summaries for the requested range. Later lookups can reuse fully published blocks and skip unpublished ones. If a block contains both, the store checks individual publication times. Delayed floating-point sums and variance keep their original evaluation order so rounding stays consistent.
+The first lookup builds summaries for the requested range. Later lookups can reuse fully published blocks and skip unpublished ones. If a block contains both, the store checks individual publication times. Floating-point sums reuse exact block totals even for delayed events. Delayed variance keeps its original evaluation order so rounding stays consistent.
 
 ## External sources
 
