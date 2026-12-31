@@ -30,6 +30,8 @@ The earlier update to `average`, `variance`, `skew` and `kurtosis` uses a separa
 
 The approximate operations use [DataSketches](https://github.com/Lakehouse-Typescript/datasketches). The percentile sketch uses a fixed seed for repeatable reads. Statistical estimates can vary between runtimes. For feature parity checks, choose tolerances appropriate to the estimator and dataset.
 
+Without buckets, `first_k` reads from the start of the window and `last_k` reads from the end. Both stop once they find `k` visible, non-null values across all sources. With buckets, they scan the whole window to find every bucket.
+
 For example, `{ operation: 'last_k', inputColumn: 'sku', k: 3, windows: ['1h', '7d'], buckets: ['channel'] }` produces `sku_last3_1h_by_channel` and `sku_last3_7d_by_channel`.
 
 ## Query expressions

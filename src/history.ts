@@ -1,8 +1,8 @@
 import { aggregate, validateInput } from './aggregation.js';
 import { check } from './errors.js';
-import { inPartition, type GroupPlan, type SourcePlan } from './plan.js';
+import { inPartition, type GroupPlan, type Output, type SourcePlan } from './plan.js';
 import { RangeIndex } from './ranges.js';
-import type { Features, Row } from './types.js';
+import type { Features, Row, Value } from './types.js';
 import {
   DAY,
   compare,
@@ -293,8 +293,25 @@ function latest(timeline: Timeline, at: bigint): Entry | undefined {
   return undefined;
 }
 
-function* range(timeline: Timeline, start: bigint | undefined, at: bigint): Generator<Entry> {
+function* range(
+  timeline: Timeline,
+  start: bigint | undefined,
+  at: bigint,
+  newestFirst = false,
+): Generator<Entry> {
   const list = timeline.ordered();
+  if (newestFirst) {
+    for (let i = bound(list, (e) => e.time >= at) - 1; i >= 0; --i) {
+      const event = list[i]!;
+      if (start !== undefined && event.time < start) {
+        break;
+      }
+      if (event.available <= at) {
+        yield event;
+      }
+    }
+    return;
+  }
   const lo = start === undefined ? 0 : bound(list, (e) => e.time >= start);
   for (let i = lo; i < list.length; i++) {
     const event = list[i]!;
@@ -303,23 +320,85 @@ function* range(timeline: Timeline, start: bigint | undefined, at: bigint): Gene
   }
 }
 
-function* rows(timelines: Timeline[], start: bigint | undefined, at: bigint): Generator<Row> {
+function* rows(
+  timelines: Timeline[],
+  start: bigint | undefined,
+  at: bigint,
+  newestFirst = false,
+): Generator<Row> {
   if (timelines.length === 1) {
-    for (const event of range(timelines[0]!, start, at)) yield event.row;
+    for (const event of range(timelines[0]!, start, at, newestFirst)) {
+      yield event.row;
+    }
     return;
   }
-  const streams = timelines.map((t) => range(t, start, at));
+  const streams = timelines.map((t) => range(t, start, at, newestFirst));
   const heads = streams.map((s) => s.next());
+  const direction = newestFirst ? -1 : 1;
   while (true) {
     let best = -1;
     for (let i = 0; i < heads.length; i++) {
       const head = heads[i]!;
-      if (!head.done && (best < 0 || chronological(head.value, heads[best]!.value) < 0)) best = i;
+      if (
+        !head.done &&
+        (best < 0 || direction * chronological(head.value, heads[best]!.value) < 0)
+      ) {
+        best = i;
+      }
     }
     if (best < 0) return;
     yield heads[best]!.value.row;
     heads[best] = streams[best]!.next();
   }
+}
+
+function aggregateWindow(
+  output: Output,
+  timelines: Timeline[],
+  start: bigint | undefined,
+  at: bigint,
+): Value {
+  const { operation, inputColumn, k } = output.agg;
+  // A bucket can first appear anywhere in the window. Only a global limit lets us stop early.
+  if (!output.bucket && (operation === 'first_k' || operation === 'last_k')) {
+    const values: Value[] = [];
+    for (const row of rows(timelines, start, at, operation === 'last_k')) {
+      const value = required(row, inputColumn!);
+      if (value === null) {
+        continue;
+      }
+      values.push(value);
+      if (values.length === k) {
+        break;
+      }
+    }
+    return values.length ? values : null;
+  }
+  if (!inputColumn && !output.bucket) {
+    let count = 0;
+    for (const series of timelines) {
+      const list = series.ordered();
+      const lo = start === undefined ? 0 : bound(list, (e) => e.time >= start);
+      const hi = bound(list, (e) => e.time >= at);
+      count += series.index.count(lo, hi, series.delayed ? at : undefined);
+    }
+    return count || null;
+  }
+  const single = timelines.length === 1 ? timelines[0] : undefined;
+  if (single) {
+    const list = single.ordered();
+    const lo = start === undefined ? 0 : bound(list, (e) => e.time >= start);
+    const result = single.index.aggregate(
+      output,
+      lo,
+      bound(list, (e) => e.time >= at),
+      single.delayed ? at : undefined,
+    );
+    if (result !== undefined) {
+      return result;
+    }
+  }
+  return aggregate(output, rows(timelines, start, at));
 }
 
 export function evaluate(group: GroupPlan, histories: History[], keys: Row, time: bigint): Features;
@@ -366,33 +445,7 @@ export function evaluate(
       output.width === undefined
         ? undefined
         : windowStart(at, output.width, group.spec.windowMode === 'sliding');
-    if (!output.agg.inputColumn && !output.bucket) {
-      let count = 0;
-      for (const series of timelines) {
-        const list = series.ordered();
-        const lo = start === undefined ? 0 : bound(list, (e) => e.time >= start);
-        const hi = bound(list, (e) => e.time >= at);
-        count += series.index.count(lo, hi, series.delayed ? at : undefined);
-      }
-      features[output.name] = count || null;
-      continue;
-    }
-    const single = timelines.length === 1 ? timelines[0] : undefined;
-    if (single) {
-      const list = single.ordered();
-      const lo = start === undefined ? 0 : bound(list, (e) => e.time >= start);
-      const result = single.index.aggregate(
-        output,
-        lo,
-        bound(list, (e) => e.time >= at),
-        single.delayed ? at : undefined,
-      );
-      if (result !== undefined) {
-        features[output.name] = result;
-        continue;
-      }
-    }
-    features[output.name] = aggregate(output, rows(timelines, start, at));
+    features[output.name] = aggregateWindow(output, timelines, start, at);
   }
   return group.projection.apply(features);
 }

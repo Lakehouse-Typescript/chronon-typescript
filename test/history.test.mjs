@@ -1,6 +1,78 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { FeatureStore, compareFeatures, micros, parse, stringify } from 'chronon-typescript';
+import { evaluate, History } from '../dist/history.js';
+import { compile } from '../dist/plan.js';
+
+test('first_k and last_k stop reading values once both ends of a history are filled', () => {
+  const group = {
+    name: 'events',
+    keys: ['id'],
+    sources: [{ table: 'events', topic: 'events' }],
+    aggregations: ['first_k', 'last_k'].map((operation) => ({ operation, inputColumn: 'v', k: 3 })),
+  };
+  const plan = compile({ groupBys: [group] }).groups.get(group.name);
+  const history = new History(plan, 0);
+  let reads = 0;
+  for (let ts = 0; ts < 4096; ts++) {
+    const row = {
+      id: 1,
+      ts,
+      get v() {
+        reads++;
+        return ts;
+      },
+    };
+    history.prepare('events', row, ts)();
+  }
+  reads = 0;
+  assert.deepEqual(evaluate(plan, [history], { id: 1 }, micros(4000)), {
+    v_first3: [0, 1, 2],
+    v_last3: [3999, 3998, 3997],
+  });
+  assert.equal(reads, 6);
+});
+
+test('first_k and last_k respect publication, window edges and tie order across sources', () => {
+  const group = {
+    name: 'events',
+    keys: ['id'],
+    accuracy: 'temporal',
+    sources: ['a', 'b'].map((table) => ({
+      table,
+      query: { sequenceColumn: 'seq', availableAtColumn: 'seen' },
+    })),
+    aggregations: ['first_k', 'last_k'].flatMap((operation) => [
+      { operation, inputColumn: 'v', k: 3, windows: ['1s'] },
+      { operation, inputColumn: 'v', k: 1, windows: ['1s'], buckets: ['bucket'] },
+    ]),
+  };
+  const event = (ts, seq, v, seen = ts, bucket = 'x') => ({ id: 1, ts, seq, v, seen, bucket });
+  const store = new FeatureStore(
+    { groupBys: [group] },
+    {
+      a: [event(999, 2, ['high']), event(-1, 0, 'old'), event(999, 1, 'a'), event(0, 0, false)],
+      b: [
+        event(999, 1, 'b'),
+        event(999, 1, { n: 1n }, 1000, 'y'),
+        event(999, 3, null),
+        event(999, 4, 'late', 1001),
+        event(1000, 0, 'next'),
+      ],
+    },
+  );
+  const read = (at) => store.fetchGroupBy('events', { id: 1 }, at);
+  assert.deepEqual(read(1000), {
+    v_first3_1s: [false, 'a', 'b'],
+    v_last3_1s: [['high'], { n: 1n }, 'b'],
+    v_first1_1s_by_bucket: { x: [false], y: [{ n: 1n }] },
+    v_last1_1s_by_bucket: { x: [['high']], y: [{ n: 1n }] },
+  });
+  assert.deepEqual(read(1001).v_last3_1s, ['next', 'late', ['high']]);
+  assert.deepEqual(read(1001).v_first3_1s, ['a', 'b', { n: 1n }]);
+  assert.deepEqual(read(2000).v_last3_1s, ['next']);
+  assert.equal(read(2001).v_last3_1s, null);
+});
 
 const config = {
   groupBys: [
