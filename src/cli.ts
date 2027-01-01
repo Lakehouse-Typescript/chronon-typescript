@@ -44,7 +44,7 @@ PROJECT accepts a definition file or a saved checkpoint.
   --replace             Replace an existing output file
   --port NUMBER         HTTP port, default 9000
   -h, --help            Show this help
-      --version         Print the package version
+      --version         Print the installed version
 
 Example:
   ${cliName} validate project.json --data tables.json`;

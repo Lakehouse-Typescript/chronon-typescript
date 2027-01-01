@@ -1,5 +1,9 @@
 # Source and time semantics
 
+[Project overview](../README.md) · [Quick start](../README.md#quick-start) · [CLI](../README.md#command-line) · [Features](../FEATURES.md) · [Guide](../GUIDE.md)
+
+[Choose the clock](#choose-the-clock) · [Events](#events) · [Mutable entities](#mutable-entities) · [Keys, containers and snapshots](#keys-containers-and-snapshots) · [Compose features](#compose-features)
+
 ## Choose the clock
 
 Use integer epoch milliseconds as numbers, epoch microseconds as bigints, or zoned ISO timestamps with up to six fractional digits. A date such as `2026-06-05` means midnight UTC. `micros` converts all forms to a bigint. Use `stringify` and `parse` for portable JSON. A bigint is encoded as `{"$bigint":"1709251200000001"}`, with `$bigint` reserved for this purpose.

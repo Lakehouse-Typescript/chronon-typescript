@@ -1,6 +1,10 @@
 # Feature reference
 
-[Quick start](README.md) · [Semantics](docs/semantics.md) · [Operations](docs/operations.md) · [Integrations](docs/integrations.md)
+[Project overview](README.md) · [Quick start](README.md#quick-start) · [CLI](README.md#command-line) · [Guide](GUIDE.md)
+
+[Aggregations](#aggregations) · [Query expressions](#query-expressions) · [Compiled definitions](#compiled-definitions) · [Verification](#verification)
+
+[Semantics](docs/semantics.md) · [Operations](docs/operations.md) · [Integrations](docs/integrations.md)
 
 ## Aggregations
 

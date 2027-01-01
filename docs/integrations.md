@@ -1,5 +1,9 @@
 # Connecting the local packages
 
+[Project overview](../README.md) · [Quick start](../README.md#quick-start) · [CLI](../README.md#command-line) · [Features](../FEATURES.md) · [Guide](../GUIDE.md)
+
+[Row streams](#row-streams) · [Iceberg](#iceberg) · [Kafka](#kafka) · [Flink](#flink) · [Redis](#redis) · [XGBoost and MLflow](#xgboost-and-mlflow)
+
 The adapters in `chronon-typescript/integrations` accept table handles, clients and model rows. Your application creates the connections and owns their lifetime. Install the packages for the connections you choose.
 
 ## Row streams

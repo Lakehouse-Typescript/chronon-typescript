@@ -1,5 +1,9 @@
 # Serving and recovery
 
+[Project overview](../README.md) · [Quick start](../README.md#quick-start) · [CLI](../README.md#command-line) · [Features](../FEATURES.md) · [Guide](../GUIDE.md)
+
+[Checkpoints](#checkpoints) · [Daily backfills](#daily-backfills) · [Online serving](#online-serving) · [External sources](#external-sources) · [Training and serving consistency](#training-and-serving-consistency)
+
 ## Checkpoints
 
 A checkpoint contains the project, raw source rows, per-partition stream offsets and a digest. A training set contains the enriched rows, Join name, feature names, definition version and its own digest. Keep the checkpoint alongside the model run to replay a point-in-time dataset.

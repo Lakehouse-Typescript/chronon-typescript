@@ -1,6 +1,8 @@
 # Chronon CLI and feature serving
 
-[Quick start](README.md) · [Workflows](#choose-a-workflow) · [Development](#development)
+[Project overview](README.md) · [Quick start](README.md#quick-start) · [CLI](README.md#command-line) · [Features](FEATURES.md)
+
+[Workflows](#choose-a-workflow) · [Development](#development)
 
 ## Use the CLI
 
