@@ -30,3 +30,12 @@ export function check(condition: unknown, code: ErrorCode, message: string): ass
 export function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
+
+export function isChrononError<Value extends ChrononError['code']>(
+  error: unknown, code: Value, ...others: Value[]
+): error is ChrononError & { readonly code: Value };
+export function isChrononError(error: unknown, ...codes: ChrononError['code'][]): error is ChrononError;
+export function isChrononError(error: unknown, ...codes: ChrononError['code'][]): error is ChrononError {
+  return error instanceof ChrononError &&
+    (codes.length === 0 || codes.includes(error.code));
+}

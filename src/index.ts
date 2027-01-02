@@ -32,7 +32,14 @@ export {
   type Value,
   type Window,
 } from './types.js';
-export { check, ChrononError, errorCodes, messageOf, type ErrorCode } from './errors.js';
+export {
+  check,
+  ChrononError,
+  errorCodes,
+  messageOf,
+  type ErrorCode,
+  isChrononError,
+} from './errors.js';
 export {
   FeatureStore,
   type BackfillOptions,
