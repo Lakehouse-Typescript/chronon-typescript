@@ -1,4 +1,4 @@
-# Chronon TypeScript
+# Chronon TypeScript - Build ML features for training and live predictions
 
 Define a feature such as a customer’s spending over the past week, then use it for both historical training data and live predictions. This independent implementation follows [Chronon’s feature model](https://chronon.ai/Concepts.html). A `GroupBy` aggregates events by key, and a `Join` combines features for a model.
 

@@ -1,7 +1,50 @@
-export * from './types.js';
-export * from './errors.js';
-export * from './store.js';
-export * from './consistency.js';
+export {
+  Accuracy,
+  defineProject,
+  Operation,
+  type Aggregation,
+  type BootstrapPart,
+  type Derivation,
+  type EntitySource,
+  type EventSource,
+  type ExternalPart,
+  type ExternalProviders,
+  type Features,
+  type GroupBy,
+  type GroupKeys,
+  type GroupName,
+  type IngestBatch,
+  type IngestResult,
+  type Join,
+  type JoinKeys,
+  type JoinName,
+  type JoinPart,
+  type JoinSource,
+  type LabelPart,
+  type Observation,
+  type Project,
+  type Query,
+  type Row,
+  type Scalar,
+  type Source,
+  type Tables,
+  type Timestamp,
+  type Value,
+  type Window,
+} from './types.js';
+export { check, ChrononError, errorCodes, messageOf, type ErrorCode } from './errors.js';
+export {
+  FeatureStore,
+  type BackfillOptions,
+  type LookupResult,
+  type TrainingSet,
+} from './store.js';
+export {
+  compareFeatures,
+  type ConsistencyOptions,
+  type ConsistencyResult,
+  type ConsistencyStatus,
+} from './consistency.js';
 export { compileExpression, type Expression } from './expression.js';
 export { analyze } from './plan.js';
 export { micros, duration, parse, stringify } from './values.js';
